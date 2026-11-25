@@ -4227,8 +4227,9 @@ function createCalendarPicker(container, initialDate, onChange) {
 
     // Grid
     html += `<div class="cal-picker-grid">`;
-    for (const dl of DOW_LABELS) html += `<div class="cal-dow-hdr">${dl}</div>`;
     for (const dn of DOW_NUMBERS) html += `<div class="cal-dow-num">${dn}</div>`;
+    for (const dl of DOW_LABELS) html += `<div class="cal-dow-hdr">${dl}</div>`;
+   
 
     // First day of month and fill
     const first = new Date(viewYear, viewMonth, 1);
