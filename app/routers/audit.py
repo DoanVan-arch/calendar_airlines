@@ -18,6 +18,7 @@ def list_audit_log(
     offset: int = Query(0, ge=0),
     username: Optional[str] = Query(None),
     entity: Optional[str] = Query(None),
+    action: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ):
     q = db.query(AuditLog)
@@ -25,4 +26,6 @@ def list_audit_log(
         q = q.filter(AuditLog.username == username)
     if entity:
         q = q.filter(AuditLog.entity == entity)
+    if action:
+        q = q.filter(AuditLog.action == action.upper())
     return q.order_by(AuditLog.timestamp.desc()).offset(offset).limit(limit).all()

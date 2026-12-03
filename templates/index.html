@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PikA - Pickleball Airways</title>
-  <link rel="stylesheet" href="/static/css/style.css?v=89" />
+  <link rel="stylesheet" href="/static/css/style.css?v=93" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" crossorigin="anonymous" />
 </head>
 <body>
@@ -26,9 +26,9 @@
       <select id="daysShownSelect">
         <option value="1">1 ngày</option>
         <option value="2">2 ngày</option>
-        <option value="3" selected>3 ngày</option>
+        <option value="3">3 ngày</option>
         <option value="5">5 ngày</option>
-        <option value="7">7 ngày</option>
+        <option value="7" selected>7 ngày</option>
         <option value="14">14 ngày</option>
         <option value="30">30 ngày</option>
       </select>
@@ -52,6 +52,7 @@
       <button class="tz-btn" id="btnUTC">UTC</button>
     </div>
     <select id="dbSwitcher" class="db-switcher" title="Chọn cơ sở dữ liệu"></select>
+    <button class="icon-btn" id="btnHelp" title="Hướng dẫn sử dụng"><i class="fas fa-question-circle"></i></button>
     <button class="icon-btn" id="btnLogout" title="Đăng xuất"><i class="fas fa-sign-out-alt"></i></button>
   </div>
 </header>
@@ -59,6 +60,7 @@
 <!-- ═══════════════ TOOLBAR ═══════════════ -->
 <div class="toolbar">
   <button class="btn btn-primary" id="btnAddAircraft"><i class="fas fa-plus"></i> Thêm tàu</button>
+  <button class="btn btn-danger" id="btnDeleteAllAircraft" title="Xoá toàn bộ tàu bay (kèm toàn bộ chặng bay & bảo dưỡng)"><i class="fas fa-dumpster-fire"></i> Xoá tất cả tàu</button>
   <button class="btn btn-success" id="btnAddSector"><i class="fas fa-plus-circle"></i> Thêm chặng</button>
   <button class="btn btn-success" id="btnAddChain"><i class="fas fa-link"></i> Thêm chuỗi</button>
   <button class="btn btn-success" id="btnImportPattern" title="Thêm chuyến bay từ Excel theo khoảng ngày + mẫu lặp"><i class="fas fa-calendar-plus"></i> Import mẫu</button>
@@ -398,6 +400,7 @@
         <button class="tab-btn" data-tab="tabAirports">Sân bay</button>
         <button class="tab-btn" data-tab="tabRegistration">Registration</button>
         <button class="tab-btn" data-tab="tabServiceCode">Service Code</button>
+        <button class="tab-btn" data-tab="tabSvcMass">SVC theo số hiệu</button>
         
         <button class="tab-btn admin-only" data-tab="tabSeasons">Mùa bay</button>
         <button class="tab-btn admin-only" data-tab="tabUsers">Người dùng</button>
@@ -508,6 +511,40 @@
           <tbody id="svcCodeTableBody"></tbody>
         </table>
       </div>
+      </div>
+
+      <!-- Mass SVC by flight number tab -->
+      <div class="tab-content" id="tabSvcMass">
+        <p class="hint-text" style="margin-bottom:10px;">
+          Đổi Service Code hàng loạt cho tất cả chặng <b>đang bay</b> có cùng số hiệu trong khoảng ngày.
+          VD: số hiệu <code>VU123</code> từ 01/12 đến 31/12 → <b>C (Charter)</b>.
+          Số hiệu so khớp không phân biệt hoa/thường và dấu "-" (VU123 = VU-123); nhập "123" sẽ hiểu là VU123.
+        </p>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Số hiệu <span class="required">*</span></label>
+            <input type="text" id="svcMassFlight" placeholder="VD: VU123" />
+          </div>
+          <div class="form-group">
+            <label>Service Code mới <span class="required">*</span></label>
+            <select id="svcMassCode"></select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Từ ngày <span class="required">*</span></label>
+            <input type="date" id="svcMassFrom" />
+          </div>
+          <div class="form-group">
+            <label>Đến ngày <span class="required">*</span></label>
+            <input type="date" id="svcMassTo" />
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:6px;">
+          <button class="btn btn-secondary btn-sm" id="btnSvcMassPreview"><i class="fas fa-search"></i> Xem trước</button>
+          <button class="btn btn-primary btn-sm admin-only" id="btnSvcMassApply"><i class="fas fa-check"></i> Áp dụng</button>
+        </div>
+        <div id="svcMassResult" class="hint-text" style="margin-top:10px;"></div>
       </div>
 
       <!-- Users tab (admin only) -->
@@ -755,6 +792,240 @@
   </div>
 </div>
 
+<!-- Help / User Guide Modal -->
+<div class="modal-overlay hidden" id="helpModalOverlay">
+  <div class="modal modal-lg" style="max-width:960px;">
+    <div class="modal-header">
+      <h2><i class="fas fa-question-circle"></i> Hướng dẫn sử dụng</h2>
+      <button class="close-btn" data-close="helpModalOverlay"><i class="fas fa-times"></i></button>
+    </div>
+    <div class="modal-body help-body">
+      <div class="help-tabs">
+        <button class="help-tab active" data-help="overview">Tổng quan & phân quyền</button>
+        <button class="help-tab" data-help="viewer">Viewer (Xem)</button>
+        <button class="help-tab" data-help="mod">Mod (Điều phối)</button>
+        <button class="help-tab" data-help="admin">Admin (Quản trị)</button>
+        <button class="help-tab" data-help="gantt">Thao tác Gantt & phím tắt</button>
+        <button class="help-tab" data-help="cancel">Huỷ / Xoá chặng</button>
+        <button class="help-tab" data-help="import">Import / Paste / Xuất</button>
+        <button class="help-tab" data-help="faq">Câu hỏi thường gặp</button>
+      </div>
+      <div id="helpYourRole" class="help-your-role"></div>
+
+      <!-- ── Overview ─────────────────────────────────────── -->
+      <section class="help-section" data-help-section="overview">
+        <h3>Ứng dụng dùng để làm gì?</h3>
+        <p>PikA là công cụ lập & quản lý lịch bay theo từng tàu bay (line tàu). Mỗi hàng trên biểu đồ Gantt là một tàu bay,
+          mỗi khối màu là một chặng bay. Hệ thống tự kiểm tra TAT, Block time, giờ đóng cửa sân bay (curfew), tính liên tục
+          giữa các ngày và số hiệu trùng, đồng thời xuất Timetable / Báo cáo.</p>
+
+        <h3>Các loại tài khoản</h3>
+        <table class="data-table help-table">
+          <thead><tr><th>Chức năng</th><th>Viewer</th><th>Mod — DB chính</th><th>Mod — DB demo</th><th>Admin</th></tr></thead>
+          <tbody>
+            <tr><td>Xem Gantt / Tuần / Tháng, cảnh báo, lịch sử</td><td>✔</td><td>✔</td><td>✔</td><td>✔</td></tr>
+            <tr><td>Xuất Timetable, Báo cáo, Lưu lịch (file)</td><td>✔</td><td>✔</td><td>✔</td><td>✔</td></tr>
+            <tr><td>Thêm chặng, Thêm chuỗi, Import mẫu, Copy/Paste chặng</td><td>✘</td><td>✔</td><td>✔</td><td>✔</td></tr>
+            <tr><td>Sửa / kéo thả / huỷ / khôi phục / xoá chặng</td><td>✘</td><td>✘</td><td>✔</td><td>✔</td></tr>
+            <tr><td>Thêm / sửa / xoá tàu bay, bảo dưỡng, ghi chú</td><td>✘</td><td>✘</td><td>✔</td><td>✔</td></tr>
+            <tr><td>Quy tắc (TAT, Block time, Sân bay, Registration, Service code, Roster)</td><td>Xem</td><td>Xem</td><td>✔</td><td>✔</td></tr>
+            <tr><td>Xoá lịch theo giai đoạn, Import toàn bộ lịch</td><td>✘</td><td>✘</td><td>✔</td><td>✔</td></tr>
+            <tr><td>Quản lý người dùng & cơ sở dữ liệu (DB)</td><td>✘</td><td>✘</td><td>✘</td><td>✔</td></tr>
+          </tbody>
+        </table>
+        <p class="hint-text">"DB chính" là cơ sở dữ liệu mặc định (lịch thật). "DB demo" là các cơ sở dữ liệu thử nghiệm (Demo 1…10),
+          chọn ở ô <b>Chọn cơ sở dữ liệu</b> trên thanh tiêu đề. Nút nào bạn không có quyền sẽ bị ẩn hoặc báo lỗi "không có quyền".</p>
+
+        <h3>Bố cục màn hình</h3>
+        <ul>
+          <li><b>Thanh tiêu đề:</b> chọn ngày (◀ ▶ chuyển kỳ), số ngày hiển thị trên Gantt (mặc định 7 ngày), chế độ <b>Ngày / Tuần / Tháng</b>,
+            múi giờ <b>LCT / UTC</b>, chọn cơ sở dữ liệu, nút <i class="fas fa-question-circle"></i> Hướng dẫn và Đăng xuất.</li>
+          <li><b>Thanh công cụ:</b> Thêm tàu, Thêm chặng, Thêm chuỗi, Import mẫu, Quy tắc, Báo cáo, Xuất TT, Import, Lưu lịch, Xoá lịch,
+            Lịch sử, Bảo dưỡng…</li>
+          <li><b>Biểu đồ Gantt:</b> mỗi hàng là một tàu bay; hàng cuối <b>⊗ HUỶ</b> chứa các chặng đã huỷ (chờ xoá 24h);
+            thước thời gian hiển thị đồng thời UTC và LCT.</li>
+          <li><b>Bảng cảnh báo</b> (bên phải): liệt kê lỗi TAT, Block time, Curfew, Continuity, trùng số hiệu… Click vào một cảnh báo để nhảy tới chặng tương ứng. Có thể thu gọn/mở lại.</li>
+          <li><b>Chân trang:</b> số block đang chọn + nút <b>Huỷ đã chọn</b> / <b>Bỏ chọn</b>.</li>
+        </ul>
+      </section>
+
+      <!-- ── Viewer ───────────────────────────────────────── -->
+      <section class="help-section hidden" data-help-section="viewer">
+        <h3>Tài khoản Viewer — chỉ xem</h3>
+        <ol>
+          <li><b>Đăng nhập</b>, chọn cơ sở dữ liệu muốn xem (nếu DB có mật khẩu, nhập mật khẩu DB).</li>
+          <li><b>Xem lịch:</b> chọn ngày ở ô ngày trên cùng, dùng ◀ ▶ để lùi/tiến. Chọn số ngày hiển thị (1–30 ngày).
+            Chuyển chế độ <b>Tuần</b> / <b>Tháng</b> để xem tổng quan; click một ngày trong chế độ Tuần/Tháng để mở ngày đó ở chế độ Ngày. Ở chế độ Tháng, ngày nào có chặng bay sẽ hiện nhãn "N chặng" — bấm vào nhãn để xem danh sách chặng (tàu, số hiệu, chặng, giờ, SVC).</li>
+          <li><b>Đổi múi giờ hiển thị</b> bằng nút <b>LCT</b> (giờ địa phương từng sân bay) / <b>UTC</b>.</li>
+          <li><b>Xem chi tiết chặng:</b> rê chuột lên khối chặng để xem tooltip (giờ UTC & LCT, block time, service code, trạng thái huỷ…).</li>
+          <li><b>Zoom Gantt:</b> giữ <kbd>Ctrl</kbd> + lăn chuột trên biểu đồ.</li>
+          <li><b>Cảnh báo:</b> xem ở bảng bên phải, click để định vị chặng.</li>
+          <li><b>Xuất TT</b> (Timetable): chọn khoảng ngày, loại <b>Daily</b> (mỗi dòng 1 ngày) hoặc <b>Group</b> (gộp theo giờ), múi giờ, bấm Xem → tải Excel/JSON. Xem chi tiết ở tab "Import / Paste / Xuất".</li>
+          <li><b>Báo cáo:</b> tổng block hours, số chặng, số ghế theo tàu hoặc theo đường bay; tải Excel.</li>
+          <li><b>Lịch sử:</b> xem ai đã thay đổi gì, lọc theo đối tượng/hành động/người dùng/từ khoá.</li>
+          <li><b>Quy tắc:</b> xem các bảng TAT, Block time, Sân bay, Registration, Service code, Roster (không sửa được).</li>
+        </ol>
+      </section>
+
+      <!-- ── Mod ──────────────────────────────────────────── -->
+      <section class="help-section hidden" data-help-section="mod">
+        <h3>Tài khoản Mod — điều phối lịch bay</h3>
+        <p>Mod có toàn bộ quyền của Viewer, cộng thêm:</p>
+        <h4>Trên DB chính (lịch thật)</h4>
+        <ul>
+          <li><b>Thêm chặng:</b> nút <b>Thêm chặng</b> → chọn tàu, ngày, điểm đi/đến, giờ đi (UTC hoặc LCT tuỳ chế độ), giờ đến tự tính theo Block time nếu có quy tắc. Hệ thống chặn chặng trùng giờ trên cùng tàu.</li>
+          <li><b>Thêm chuỗi:</b> nhập chuỗi sân bay (VD <code>SGN-HAN-SGN-DAD</code>) + giờ đi đầu tiên; hệ thống tự tính giờ theo Block time + TAT. Chọn ngày theo <b>khoảng ngày + thứ</b> hoặc <b>ngày cụ thể</b> trên lịch (hàng số 1–7 dưới tên thứ: T2=1 … CN=7). Bấm <b>Xem trước</b> rồi <b>Lưu</b>.</li>
+          <li><b>Import mẫu</b> (cạnh "Thêm chuỗi"): tạo hàng loạt chặng từ Excel theo khoảng ngày — xem tab "Import / Paste / Xuất".</li>
+          <li><b>Copy / Paste</b> chặng hoặc cả line tàu (<kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd>).</li>
+        </ul>
+        <p class="hint-text">Trên DB chính, Mod <b>không</b> được sửa, kéo thả, huỷ hoặc xoá chặng đã có, không sửa tàu/quy tắc — để tránh thay đổi nhầm lịch thật. Hãy liên hệ Admin.</p>
+        <h4>Trên DB demo</h4>
+        <p>Mod có quyền chỉnh sửa nội dung tương đương Admin (sửa/kéo thả/huỷ/xoá chặng, tàu bay, bảo dưỡng, quy tắc, xoá lịch, import…),
+          trừ quản lý người dùng và cơ sở dữ liệu.</p>
+      </section>
+
+      <!-- ── Admin ────────────────────────────────────────── -->
+      <section class="help-section hidden" data-help-section="admin">
+        <h3>Tài khoản Admin — toàn quyền</h3>
+        <h4>Tàu bay</h4>
+        <ul>
+          <li><b>Thêm tàu:</b> nhập số đăng bạ, loại tàu, màu; liên kết với <b>Registration</b> (số ghế, MTOW…). Tàu chưa liên kết Registration là tàu <b>TẠM</b> và không được tính vào Timetable/Báo cáo.</li>
+          <li><b>Chuột phải vào tên tàu:</b> Hoán đổi tuyến với tàu khác (theo ngày/khoảng ngày/toàn bộ), Copy cả line, Paste nhanh, Chỉnh sửa, Xoá tàu.</li>
+          <li><b>Xoá tất cả tàu:</b> nút đỏ cạnh "Thêm tàu" — xoá toàn bộ tàu kèm mọi chặng bay và bảo dưỡng (phải xác nhận 2 bước, không hoàn tác được).</li>
+          <li><b>Sắp xếp thứ tự tàu:</b> kéo thả tên tàu ở cột bên trái.</li>
+        </ul>
+        <h4>Chặng bay</h4>
+        <ul>
+          <li>Click vào chặng để sửa; kéo ngang để đổi giờ (bước 5 phút); kéo sang hàng khác để chuyển tàu; <kbd>Shift</kbd>+kéo để chuyển cả line.</li>
+          <li>Chuột phải: Chỉnh sửa, Copy, <b>Huỷ chuyến (vào dòng HUỶ)</b>, Khôi phục, Xoá vĩnh viễn (chỉ với chặng trong dòng HUỶ).</li>
+          <li><b>Xoá lịch</b>: xoá vĩnh viễn các chặng theo khoảng ngày / ngày cụ thể / tàu được chọn. Luôn bấm <b>Xem trước</b> trước khi xoá.</li>
+        </ul>
+        <h4>Quy tắc (nút Quy tắc)</h4>
+        <ul>
+          <li><b>TAT Rules:</b> TAT tối thiểu theo sân bay + TAT mặc định Nội địa / Quốc tế / chuyển đổi NĐ↔QT.</li>
+          <li><b>Block Time:</b> block time chuẩn theo chặng, ATS route, <b>khoảng cách (km)</b> — dùng cho cảnh báo, tự tính giờ đến và cột Distance khi xuất Timetable. Có Import/Export Excel.</li>
+          <li><b>Sân bay:</b> múi giờ (UTC offset), Nội địa/Quốc tế, giờ mở/đóng cửa (curfew).</li>
+          <li><b>Registration:</b> số đăng bạ, model, số ghế, Dry/Wet, MTOW, service mặc định.</li>
+          <li><b>Service Code:</b> J = Regular, C = Charter, P = Ferry…</li>
+          <li><b>Roster:</b> bảng FDP tối đa, sign-on/sign-off dùng để tính Crew Set trong Timetable.</li>
+          <li><b>Mùa bay:</b> định nghĩa mùa Hè/Đông IATA (hiện ở huy hiệu mùa trên thanh công cụ).</li>
+        </ul>
+        <h4>Người dùng & cơ sở dữ liệu</h4>
+        <ul>
+          <li><b>Người dùng:</b> tạo/sửa/xoá tài khoản, đặt vai trò <b>viewer / mod / admin</b>, đổi mật khẩu.</li>
+          <li><b>Cơ sở dữ liệu:</b> tạo DB mới (rỗng), đổi tên, đặt/xoá mật khẩu truy cập DB, xoá DB demo.</li>
+        </ul>
+        <h4>Khác</h4>
+        <ul>
+          <li><b>Bảo dưỡng:</b> chặn tàu trong khoảng ngày/giờ (hiện thanh màu trên Gantt).</li>
+          <li><b>Ghi chú lịch:</b> thêm ghi chú theo ngày/khoảng ngày ở chế độ Tuần/Tháng.</li>
+          <li><b>Màu chặng theo đường bay:</b> bật/tắt và đặt màu cho từng cặp sân bay.</li>
+          <li><b>Lưu lịch / Import:</b> sao lưu toàn bộ dữ liệu ra Excel/JSON và nạp lại (gộp hoặc thay thế toàn bộ).</li>
+        </ul>
+      </section>
+
+      <!-- ── Gantt & shortcuts ────────────────────────────── -->
+      <section class="help-section hidden" data-help-section="gantt">
+        <h3>Thao tác trên Gantt</h3>
+        <table class="data-table help-table">
+          <thead><tr><th>Thao tác</th><th>Tác dụng</th></tr></thead>
+          <tbody>
+            <tr><td>Click chặng</td><td>Mở form sửa chặng</td></tr>
+            <tr><td>Kéo ngang chặng</td><td>Đổi giờ đi/đến (giữ nguyên block time)</td></tr>
+            <tr><td>Kéo chặng sang hàng khác</td><td>Chuyển chặng sang tàu khác</td></tr>
+            <tr><td><kbd>Shift</kbd> + kéo</td><td>Chuyển cả line (tất cả chặng của tàu) sang tàu khác</td></tr>
+            <tr><td><kbd>Ctrl</kbd> + click</td><td>Chọn / bỏ chọn nhiều chặng</td></tr>
+            <tr><td><kbd>Ctrl</kbd> + kéo vùng trống</td><td>Chọn nhiều chặng bằng khung chữ nhật</td></tr>
+            <tr><td><kbd>Ctrl</kbd> + lăn chuột</td><td>Phóng to / thu nhỏ trục thời gian</td></tr>
+            <tr><td>Chuột phải chặng / tên tàu</td><td>Menu thao tác nhanh</td></tr>
+          </tbody>
+        </table>
+        <h3>Phím tắt</h3>
+        <table class="data-table help-table">
+          <tbody>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd></td><td>Copy các chặng đang chọn</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>V</kbd></td><td>Mở hộp Paste</td></tr>
+            <tr><td><kbd>Delete</kbd> / <kbd>Backspace</kbd></td><td>Chặng đang bay → chuyển vào dòng HUỶ; chặng đã ở dòng HUỶ → xoá vĩnh viễn (có xác nhận)</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>Hoàn tác (Undo)</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Y</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>Làm lại (Redo)</td></tr>
+          </tbody>
+        </table>
+        <h3>Màu & ký hiệu cảnh báo</h3>
+        <ul>
+          <li>Viền <b style="color:#ef4444">đỏ</b>: lỗi (TAT không đủ, đứt liên tục giữa các ngày).</li>
+          <li>Viền <b style="color:#f59e0b">vàng</b>: cảnh báo (Block time khác chuẩn, curfew, base mismatch, trùng số hiệu).</li>
+          <li>Khối xám trong hàng <b>⊗ HUỶ</b>: chặng đã huỷ, có ⏳ thời gian còn lại trước khi tự xoá.</li>
+        </ul>
+      </section>
+
+      <!-- ── Cancel / delete ──────────────────────────────── -->
+      <section class="help-section hidden" data-help-section="cancel">
+        <h3>Quy trình Huỷ → Xoá chặng bay (2 bước)</h3>
+        <ol>
+          <li><b>Huỷ chuyến:</b> chuột phải chặng → <b>Huỷ chuyến (vào dòng HUỶ)</b>, hoặc chọn nhiều chặng rồi bấm <b>Huỷ đã chọn</b> ở chân trang,
+            hoặc nhấn <kbd>Delete</kbd>. Chặng <b>chưa bị xoá</b> mà được chuyển xuống hàng <b>⊗ HUỶ</b> cuối Gantt.</li>
+          <li><b>Trong 24 giờ</b> kể từ lúc huỷ, có thể <b>Khôi phục</b> (chuột phải → Khôi phục). Nếu giờ bay đã bị chặng khác chiếm, hệ thống sẽ báo trùng giờ.</li>
+          <li><b>Sau 24 giờ</b> không khôi phục, chặng sẽ được <b>tự động xoá vĩnh viễn</b> (ghi lịch sử "Tự xoá (24h)", người thực hiện "system").</li>
+          <li>Muốn xoá ngay: chuột phải chặng trong hàng HUỶ → <b>Xoá vĩnh viễn</b> (hoặc chọn rồi nhấn <kbd>Delete</kbd>).</li>
+        </ol>
+        <p class="hint-text">Chặng trong hàng HUỶ không được tính vào cảnh báo, Timetable hay Báo cáo. Mọi bước đều có thể Undo bằng <kbd>Ctrl+Z</kbd> ngay sau khi thao tác.</p>
+        <h3>Lịch sử thay đổi</h3>
+        <p>Nút <b>Lịch sử</b> ghi lại: Tạo mới, Sửa (kèm giá trị cũ → mới), Huỷ → dòng HUỶ, Khôi phục, Xoá vĩnh viễn, Tự xoá (24h), Import mẫu, Đổi line tàu, thay đổi bảo dưỡng.
+          Có thể lọc theo đối tượng, hành động, người dùng và tìm theo nội dung (VD số đăng bạ, số hiệu, chặng).</p>
+      </section>
+
+      <!-- ── Import / Paste / Export ──────────────────────── -->
+      <section class="help-section hidden" data-help-section="import">
+        <h3>Import mẫu (tạo chặng từ Excel, mỗi dòng 1 ngày)</h3>
+        <ol>
+          <li>Bấm <b>Import mẫu</b> → <b>Tải file mẫu</b> để lấy file đúng định dạng.</li>
+          <li>Điền dữ liệu (mỗi dòng là 1 chặng vào đúng ngày ở cột <b>Ngày</b>), chọn file và bấm <b>Import</b>. Sau khi import, lịch tự chuyển tới ngày đầu tiên được nhập.</li>
+        </ol>
+        <table class="data-table help-table">
+          <thead><tr><th>Ngày</th><th>FLT</th><th>TYPE</th><th>REG</th><th>AC</th><th>DEP</th><th>ARR</th><th>STD</th><th>STA</th></tr></thead>
+          <tbody><tr><td>01/12/2026</td><td>203</td><td>J</td><td>VN-A129</td><td>321</td><td>HAN</td><td>DAD</td><td>3:05</td><td>4:30</td></tr></tbody>
+        </table>
+        <ul>
+          <li><b>Ngày</b>: dd/mm/yyyy, yyyy-mm-dd, 01DEC26 hoặc ô kiểu ngày của Excel.</li>
+          <li><b>FLT</b>: số hiệu; nếu chỉ nhập số (203) sẽ tự thành <b>VU-203</b>. <b>TYPE</b>: service code (mặc định J).</li>
+          <li><b>REG</b>: số đăng bạ tàu đã có trong hệ thống. <b>AC</b>: chỉ để tham khảo.</li>
+          <li><b>STD/STA</b>: giờ đi/đến <b>UTC</b>.</li>
+          <li>Thứ tự cột không bắt buộc, cột thừa bị bỏ qua, chặng đã tồn tại (cùng tàu/ngày/chặng/giờ đi) không tạo trùng. Dòng lỗi được liệt kê sau khi import.</li>
+        </ul>
+        <h3>Đổi Service Code hàng loạt theo số hiệu</h3>
+        <p>Quy tắc → tab <b>SVC theo số hiệu</b>: nhập số hiệu (VD VU123), khoảng ngày và Service Code mới (VD C = Charter) →
+          <b>Xem trước</b> để biết số chặng khớp → <b>Áp dụng</b>. Chỉ áp dụng cho chặng đang bay; được ghi vào Lịch sử.</p>
+        <h3>Copy / Paste</h3>
+        <ul>
+          <li>Chọn chặng (<kbd>Ctrl</kbd>+click) hoặc chuột phải tên tàu → <b>Copy cả line</b>, rồi <kbd>Ctrl+V</kbd>.</li>
+          <li>Trong hộp Paste chọn tàu đích và chế độ ngày: <b>Một ngày</b>, <b>Khoảng ngày + Thứ</b>, hoặc <b>Chọn ngày cụ thể</b> trên lịch.
+            Khoảng cách ngày giữa các chặng (+1d…) được giữ nguyên so với mỗi ngày được chọn.</li>
+          <li><b>Paste</b>: dán vào tàu đích đã chọn. <b>Paste nhanh (theo hàng)</b>: giữ khoảng cách hàng (copy từ hàng 1,2,3 → dán vào 4,5,6), cũng theo chế độ ngày đã chọn.</li>
+          <li>Khi copy cả line có tuỳ chọn <b>thay thế</b> các chặng đang có trên ngày đích.</li>
+        </ul>
+        <h3>Xuất Timetable</h3>
+        <ul>
+          <li><b>Daily (từng ngày):</b> mỗi chặng của mỗi ngày là một dòng riêng. <b>Group (gộp theo giờ):</b> gộp các chuyến cùng chặng/giờ, cột Ngày bay hiển thị dải ngày (không trùng lặp).</li>
+          <li>Chọn múi giờ <b>UTC</b>: Ngày bay & Day theo UTC, có thêm cột giờ <b>Local Time</b>. Chọn <b>LCT</b>: Ngày bay & Day theo giờ địa phương, có thêm cột giờ <b>UTC</b>.</li>
+          <li>Cột <b>Distance</b> lấy từ bảng Block Time (Quy tắc). Có lọc theo đường bay, Nội địa/Quốc tế, tàu; bật cột Roster để tính Crew Set (chỉ khi chọn 1 ngày, sắp xếp Mặc định).</li>
+          <li>Tải về Excel hoặc JSON.</li>
+        </ul>
+      </section>
+
+      <!-- ── FAQ ──────────────────────────────────────────── -->
+      <section class="help-section hidden" data-help-section="faq">
+        <h3>Câu hỏi thường gặp</h3>
+        <p><b>Bấm nút không có phản ứng / giao diện không cập nhật sau khi nâng cấp?</b><br>Nhấn <kbd>Ctrl+F5</kbd> để tải lại trang, xoá bộ nhớ đệm.</p>
+        <p><b>Báo "không có quyền"?</b><br>Kiểm tra vai trò của bạn (hiện ở đầu hướng dẫn) và cơ sở dữ liệu đang chọn. Mod trên DB chính chỉ được thêm/paste chặng.</p>
+        <p><b>Không thêm được chặng, báo trùng giờ?</b><br>Tàu đã có chặng khác chồng giờ trong ngày đó. Kéo chặng cũ hoặc chọn giờ khác.</p>
+        <p><b>Chặng bị huỷ biến mất?</b><br>Chặng huỷ nằm ở hàng <b>⊗ HUỶ</b> cuối Gantt trong 24h. Sau 24h tự xoá — xem lại trong <b>Lịch sử</b> (hành động "Tự xoá (24h)").</p>
+        <p><b>Tàu không xuất hiện trong Timetable / Báo cáo?</b><br>Tàu chưa liên kết Registration (tàu TẠM). Vào Thêm/Sửa tàu để liên kết.</p>
+        <p><b>Giờ hiển thị lệch?</b><br>Kiểm tra nút LCT/UTC và múi giờ của sân bay trong Quy tắc → Sân bay.</p>
+      </section>
+    </div>
+  </div>
+</div>
+
 <!-- Audit Log Modal -->
 <div class="modal-overlay hidden" id="auditModalOverlay">
   <div class="modal modal-lg" id="auditModal">
@@ -763,12 +1034,26 @@
       <button class="close-btn" data-close="auditModalOverlay"><i class="fas fa-times"></i></button>
     </div>
     <div class="modal-body">
-      <div class="table-toolbar" style="margin-bottom:8px;">
+      <div class="table-toolbar" style="margin-bottom:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
         <select id="auditFilterEntity" style="background:var(--bg-surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px;">
           <option value="">-- Tất cả đối tượng --</option>
           <option value="sector">Chặng bay</option>
+          <option value="aircraft">Tàu bay</option>
           <option value="maintenance">Bảo dưỡng</option>
         </select>
+        <select id="auditFilterAction" style="background:var(--bg-surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px;">
+          <option value="">-- Tất cả hành động --</option>
+          <option value="CREATE">Tạo mới</option>
+          <option value="UPDATE">Sửa</option>
+          <option value="CANCEL">Huỷ (vào dòng HUỶ)</option>
+          <option value="RESTORE">Khôi phục</option>
+          <option value="DELETE">Xoá vĩnh viễn</option>
+          <option value="PURGE">Tự xoá sau 24h</option>
+          <option value="IMPORT">Import mẫu</option>
+          <option value="SWAP">Đổi line tàu</option>
+        </select>
+        <input type="text" id="auditFilterUser" placeholder="Người dùng..." style="width:130px;" />
+        <input type="text" id="auditSearch" placeholder="Tìm trong chi tiết..." style="width:180px;" />
         <button class="btn btn-secondary btn-sm" id="btnRefreshAudit"><i class="fas fa-sync-alt"></i> Tải lại</button>
       </div>
       <div style="overflow-x:auto;max-height:480px;overflow-y:auto;">
@@ -1382,35 +1667,24 @@
 <div class="modal-overlay hidden" id="importPatternModalOverlay">
   <div class="modal modal-sm">
     <div class="modal-header">
-      <h2><i class="fas fa-calendar-plus"></i> Import mẫu chuyến bay (theo khoảng ngày)</h2>
+      <h2><i class="fas fa-calendar-plus"></i> Import mẫu chuyến bay</h2>
       <button class="close-btn" data-close="importPatternModalOverlay"><i class="fas fa-times"></i></button>
     </div>
     <div class="modal-body">
-      <div class="form-row">
-        <div class="form-group">
-          <label>Từ ngày <span class="required">*</span></label>
-          <input type="date" id="importPatternFrom" />
-        </div>
-        <div class="form-group">
-          <label>Đến ngày <span class="required">*</span></label>
-          <input type="date" id="importPatternTo" />
-        </div>
-      </div>
-
-      <div class="form-group" style="margin-top:8px;">
+      <div class="form-group">
         <label>File Excel mẫu <span class="required">*</span></label>
         <input type="file" id="importPatternFileInput" accept=".xlsx,.xls" />
       </div>
 
       <div class="hint-text" style="margin-top:10px;line-height:1.6;">
         File Excel gồm các cột (có dòng tiêu đề, thứ tự cột không bắt buộc, cột thừa sẽ bị bỏ qua):<br>
+        <strong>Ngày</strong> (ngày bay: dd/mm/yyyy, yyyy-mm-dd hoặc 01DEC26) |
         <strong>FLT</strong> (số hiệu) | <strong>TYPE</strong> (service code: J/C/P...) |
-        <strong>REG</strong> (số đăng bạ) | <strong>AC</strong> (loại tàu bay, chỉ để tham khảo, không dùng để xử lý) |
+        <strong>REG</strong> (số đăng bạ) | <strong>AC</strong> (loại tàu bay, chỉ để tham khảo) |
         <strong>DEP</strong> (điểm đi) | <strong>ARR</strong> (điểm đến) |
-        <strong>STD</strong> (giờ đi UTC) | <strong>STA</strong> (giờ đến UTC) |
-        <strong>DOO</strong> (ngày khai thác: chữ số 1-7, 1=Thứ 2...7=Chủ nhật, VD "1357" = Thứ 2/4/6/CN)<br><br>
-        Nếu FLT chỉ nhập số (VD "320"), hệ thống sẽ tự thêm "VU-" phía trước (→ "VU-320").<br><br>
-        Mỗi dòng sẽ được tạo thành chuyến bay vào tất cả các ngày trong khoảng đã chọn ở trên có thứ trùng với cột DOO.
+        <strong>STD</strong> (giờ đi UTC) | <strong>STA</strong> (giờ đến UTC)<br><br>
+        Mỗi dòng tạo <b>1 chặng bay vào đúng ngày ở cột Ngày</b>. Muốn bay nhiều ngày thì thêm nhiều dòng.<br>
+        Nếu FLT chỉ nhập số (VD "320"), hệ thống tự thêm "VU-" (→ "VU-320").
         Chuyến đã tồn tại (cùng tàu/ngày/chặng/giờ đi) sẽ được bỏ qua, không tạo trùng.
       </div>
 
@@ -1529,10 +1803,10 @@
 </div>
 
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
-<script src="/static/js/api.js?v=89"></script>
-<script src="/static/js/history.js?v=89"></script>
-<script src="/static/js/gantt.js?v=89"></script>
-<script src="/static/js/app.js?v=89"></script>
+<script src="/static/js/api.js?v=93"></script>
+<script src="/static/js/history.js?v=93"></script>
+<script src="/static/js/gantt.js?v=93"></script>
+<script src="/static/js/app.js?v=93"></script>
 
 <!-- ── Format Picker Modal (Import / Export) ─────────────────────────── -->
 <div class="modal-overlay hidden" id="formatPickerOverlay">

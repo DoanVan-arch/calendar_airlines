@@ -72,6 +72,13 @@ def fmt_display(sector: FlightSector, timezone: str, airports: dict) -> dict:
         dep_disp = apply_tz(sector.dep_utc, orig_tz)
         arr_disp = apply_tz(sector.arr_utc, dest_tz)
 
+    # Always also compute the LCT times, regardless of the selected display
+    # timezone — used to show an extra "Local time" column in the timetable
+    # export when the main display mode is UTC (and vice-versa, the raw UTC
+    # fields below are shown as the extra "UTC" column when display mode is LCT).
+    dep_lct = apply_tz(sector.dep_utc, orig_tz)
+    arr_lct = apply_tz(sector.arr_utc, dest_tz)
+
     # Day of week: Mon=1 .. Sun=7
     dt = datetime.strptime(sector.flight_date, "%Y-%m-%d")
     dow = dt.isoweekday()  # Monday=1, Sunday=7
@@ -87,6 +94,8 @@ def fmt_display(sector: FlightSector, timezone: str, airports: dict) -> dict:
         "arr_utc": sector.arr_utc,
         "dep_display": dep_disp,
         "arr_display": arr_disp,
+        "dep_lct": dep_lct,
+        "arr_lct": arr_lct,
         "timezone": timezone,
         "dep_tz_label": f"+{int(orig_tz)}" if orig_tz >= 0 else str(int(orig_tz)),
         "arr_tz_label": f"+{int(dest_tz)}" if dest_tz >= 0 else str(int(dest_tz)),
@@ -255,6 +264,8 @@ def export_timetable(params: TimetableExportParams, db: Session = Depends(get_db
             "arr_utc": r["arr_utc"],
             "dep_display": r["dep_display"],
             "arr_display": r["arr_display"],
+            "dep_lct": r.get("dep_lct"),
+            "arr_lct": r.get("arr_lct"),
             "block_time_minutes": r["block_time_minutes"],
             "distance_km": r.get("distance_km"),
             "timezone": params.timezone,
@@ -274,6 +285,8 @@ def export_timetable(params: TimetableExportParams, db: Session = Depends(get_db
             "arr_display": grp["arr_display"],
             "dep_utc": grp["dep_utc"],
             "arr_utc": grp["arr_utc"],
+            "dep_lct": grp.get("dep_lct"),
+            "arr_lct": grp.get("arr_lct"),
             "block_time_minutes": grp["block_time_minutes"],
             "distance_km": grp.get("distance_km"),
             "date_range": compress_dates(grp["dates"]),

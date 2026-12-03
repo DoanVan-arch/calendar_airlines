@@ -183,6 +183,11 @@ function downloadExcel(data, filename) {
   const wb = XLSX.utils.book_new();
   let rows = [];
   const tz = data.timezone || "LCT";
+  // Extra timezone columns (opposite of the main display timezone) — see
+  // same logic in _renderTTRows().
+  const extraTzLabel = tz === "UTC" ? "Local Time" : "UTC";
+  const extraTzDep = (r) => (tz === "UTC" ? r.dep_lct : r.dep_utc) || "";
+  const extraTzArr = (r) => (tz === "UTC" ? r.arr_lct : r.arr_utc) || "";
 
   if (displayMode === "slot") {
     const sorted = _sortTTRows([...filteredRows], "default");
@@ -228,6 +233,8 @@ function downloadExcel(data, filename) {
         "SVC":              r.service_code || "J",
         [`Cất (${tz})`]:   r.dep_display,
         [`Hạ (${tz})`]:    r.arr_display,
+        [`Cất (${extraTzLabel})`]: extraTzDep(r),
+        [`Hạ (${extraTzLabel})`]:  extraTzArr(r),
         "Block":            minToHHMM(r.block_time_minutes),
         "Distance (km)":    r.distance_km || "",
         "Ngày bay":         r.date_range || r.flight_date || "",
@@ -248,6 +255,8 @@ function downloadExcel(data, filename) {
         "SVC":              r.service_code || "J",
         [`Cất (${tz})`]:   r.dep_display,
         [`Hạ (${tz})`]:    r.arr_display,
+        [`Cất (${extraTzLabel})`]: extraTzDep(r),
+        [`Hạ (${extraTzLabel})`]:  extraTzArr(r),
         "Block":            minToHHMM(r.block_time_minutes),
         "Distance (km)":    r.distance_km || "",
         "Ngày bay":         r.date_range || r.flight_date || "",
@@ -280,6 +289,8 @@ function downloadExcel(data, filename) {
         "SVC":              r.service_code || "J",
         [`Cất (${tz})`]:   r.dep_display,
         [`Hạ (${tz})`]:    r.arr_display,
+        [`Cất (${extraTzLabel})`]: extraTzDep(r),
+        [`Hạ (${extraTzLabel})`]:  extraTzArr(r),
         "Block":            minToHHMM(r.block_time_minutes),
         "Distance (km)":    r.distance_km || "",
         "Ngày bay":         r.date_range || r.flight_date || "",
@@ -535,6 +546,8 @@ function applyRoleUI() {
   // btnAddSector: mod can always create sectors (copy/paste), so keep visible.
   const el1 = doc("btnAddAircraft");
   if (el1) el1.style.display = isEditor ? "" : "none";
+  const el1b = doc("btnDeleteAllAircraft");
+  if (el1b) el1b.style.display = isEditor ? "" : "none";
   const el2 = doc("btnAddSector");
   if (el2) el2.style.display = canCreateSector ? "" : "none";
   const el3 = doc("btnClearSchedule");
@@ -601,14 +614,26 @@ async function refreshGantt() {
   prevD.setDate(prevD.getDate() - 1);
   const prevDateStr = `${prevD.getFullYear()}-${String(prevD.getMonth()+1).padStart(2,"0")}-${String(prevD.getDate()).padStart(2,"0")}`;
 
-  // Fetch sectors for each visible day + previous day + warnings + maintenance
   const endDate = datesToFetch[datesToFetch.length - 1];
-  const [sectorsByDay, prevDaySectors, warningsByDay, maintenance] = await Promise.all([
-    Promise.all(datesToFetch.map(d => API.getSectors(d).catch(() => []))),
-    API.getSectors(prevDateStr).catch(() => []),
-    Promise.all(datesToFetch.map(d => API.getWarnings(d).then(r => r.warnings || []).catch(() => []))),
+
+  // Fetch sectors (prevDay..endDate) and warnings (day0..endDate) each in a
+  // SINGLE batched request, instead of one HTTP round-trip per visible day
+  // (previously 2×DAYS_SHOWN+2 requests — the main cause of slow Gantt
+  // refreshes after every sector change, especially with more days shown).
+  const [periodSectors, warningsPeriod, maintenance] = await Promise.all([
+    API.getSectorsPeriod(prevDateStr, endDate).catch(() => []),
+    API.getWarningsPeriod(state.currentDate, endDate).catch(() => ({ by_date: {} })),
     API.getMaintenance({ start: state.currentDate, end: endDate }).catch(() => []),
   ]);
+
+  // Split the flat period result back into per-date buckets
+  const sectorsByDate = {};
+  for (const s of periodSectors) {
+    (sectorsByDate[s.flight_date] || (sectorsByDate[s.flight_date] = [])).push(s);
+  }
+  const sectorsByDay = datesToFetch.map(d => sectorsByDate[d] || []);
+  const prevDaySectors = sectorsByDate[prevDateStr] || [];
+  const warningsByDay = datesToFetch.map(d => (warningsPeriod.by_date || {})[d] || []);
 
   // Merge and deduplicate warnings across all days (by sector_id + type)
   const seenWarnings = new Set();
@@ -738,42 +763,80 @@ function updateSeasonBadge() {
   }
 }
 
+// ─── Help / user guide modal ──────────────────────────────────────────────────
+function _showHelpSection(key) {
+  document.querySelectorAll(".help-tab").forEach(t => t.classList.toggle("active", t.dataset.help === key));
+  document.querySelectorAll(".help-section").forEach(s => s.classList.toggle("hidden", s.dataset.helpSection !== key));
+}
+
+function openHelpModal() {
+  const role = state.userRole || "viewer";
+  const roleName = { admin: "Admin (Quản trị)", mod: "Mod (Điều phối)", viewer: "Viewer (Xem)" }[role] || role;
+  const dbNote = role === "mod"
+    ? (state.isMasterDb ? " — đang ở DB chính: chỉ được thêm/paste chặng." : " — đang ở DB demo: có quyền chỉnh sửa nội dung.")
+    : "";
+  doc("helpYourRole").innerHTML = `<i class="fas fa-user-shield"></i> Tài khoản của bạn: <b>${roleName}</b>${dbNote}`;
+  _showHelpSection("overview");
+  doc("helpModalOverlay").classList.remove("hidden");
+}
+
 // ─── Audit log modal ──────────────────────────────────────────────────────────
 async function openAuditModal() {
   doc("auditModalOverlay").classList.remove("hidden");
   await renderAuditLog();
 }
 
+const AUDIT_ACTION_LABELS = {
+  CREATE:  { label: "Tạo mới",          cls: "audit-act-create" },
+  UPDATE:  { label: "Sửa",              cls: "audit-act-update" },
+  CANCEL:  { label: "Huỷ → dòng HUỶ",   cls: "audit-act-cancel" },
+  RESTORE: { label: "Khôi phục",        cls: "audit-act-restore" },
+  DELETE:  { label: "Xoá vĩnh viễn",    cls: "audit-act-delete" },
+  PURGE:   { label: "Tự xoá (24h)",     cls: "audit-act-delete" },
+  IMPORT:  { label: "Import mẫu",       cls: "audit-act-create" },
+  SWAP:    { label: "Đổi line tàu",     cls: "audit-act-update" },
+};
+const AUDIT_ENTITY_LABELS = { sector: "Chặng bay", aircraft: "Tàu bay", maintenance: "Bảo dưỡng" };
+
+function _escHtml(s) {
+  return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
 async function renderAuditLog() {
+  const params = { limit: 500 };
   const entity = doc("auditFilterEntity").value;
-  const params = {};
-  if (entity) params.entity_type = entity;
-  params.limit = 200;
+  const action = doc("auditFilterAction") ? doc("auditFilterAction").value : "";
+  const user   = doc("auditFilterUser") ? doc("auditFilterUser").value.trim() : "";
+  const search = doc("auditSearch") ? doc("auditSearch").value.trim().toLowerCase() : "";
+  if (entity) params.entity = entity;
+  if (action) params.action = action;
+  if (user)   params.username = user;
 
   try {
-    const logs = await API.getAuditLog(params);
+    let logs = await API.getAuditLog(params);
+    if (search) logs = logs.filter(l => (l.detail || "").toLowerCase().includes(search));
     const tbody = doc("auditTableBody");
     tbody.innerHTML = "";
     if (!logs.length) {
       tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--text-muted)">Không có lịch sử</td></tr>`;
       return;
     }
-    for (const log of logs) {
-      const ts = new Date(log.timestamp).toLocaleString("vi-VN");
-      const tr = document.createElement("tr");
-      const actionClass = log.action === "delete" ? "tag-danger" :
-                          log.action === "create" ? "tag-domestic" :
-                          log.action === "update" ? "tag-intl" : "";
-      tr.innerHTML = `
+    tbody.innerHTML = logs.map(log => {
+      // Server stores naive UTC timestamps — mark as UTC so the browser converts to local time.
+      const raw = String(log.timestamp);
+      const ts = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(raw) ? raw : raw + "Z").toLocaleString("vi-VN");
+      const act = AUDIT_ACTION_LABELS[(log.action || "").toUpperCase()] || { label: log.action, cls: "" };
+      const ent = AUDIT_ENTITY_LABELS[log.entity] || log.entity || "";
+      const detail = _escHtml(log.detail || "");
+      return `<tr>
         <td style="white-space:nowrap">${ts}</td>
-        <td>${log.username || "—"}</td>
-        <td><span class="${actionClass}">${log.action}</span></td>
-        <td>${log.entity_type} #${log.entity_id}</td>
-        <td style="font-size:11px;color:var(--text-muted);max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${(log.detail||"").replace(/"/g,"&quot;")}">${log.detail || ""}</td>`;
-      tbody.appendChild(tr);
-    }
+        <td>${_escHtml(log.username || "—")}</td>
+        <td><span class="audit-act ${act.cls}">${_escHtml(act.label)}</span></td>
+        <td style="white-space:nowrap">${_escHtml(ent)}${log.entity_id ? " #" + log.entity_id : ""}</td>
+        <td style="font-size:11px;color:var(--text-muted);white-space:normal;word-break:break-word">${detail}</td></tr>`;
+    }).join("");
   } catch (e) {
-    doc("auditTableBody").innerHTML = `<tr><td colspan="5" style="color:var(--danger)">Lỗi: ${e.message}</td></tr>`;
+    doc("auditTableBody").innerHTML = `<tr><td colspan="5" style="color:var(--danger)">Lỗi: ${_escHtml(e.message)}</td></tr>`;
   }
 }
 
@@ -1202,11 +1265,21 @@ async function refreshMonthView() {
   const endStr   = dateToStr(calEnd);
   const monthStr = `${year}-${String(month+1).padStart(2,"0")}`;
 
-  // Fetch maintenance blocks + notes for this month range
-  const [maintenance, notes] = await Promise.all([
+  // Fetch maintenance blocks + notes + sectors for this month range
+  const [maintenance, notes, periodSectors] = await Promise.all([
     API.getMaintenance({ start: startStr, end: endStr }).catch(() => []),
     API.getNotes({ month: monthStr }).catch(() => []),
+    API.getSectorsPeriod(startStr, endStr).catch(() => []),
   ]);
+
+  // Active sectors grouped by date (for the per-day flight badge/popover)
+  const sectorsByDate = {};
+  for (const s of periodSectors) {
+    if (s.status !== "active") continue;
+    (sectorsByDate[s.flight_date] || (sectorsByDate[s.flight_date] = [])).push(s);
+  }
+  const acRegById = {};
+  for (const ac of state.aircraft) acRegById[ac.id] = ac.registration;
 
   // Index maintenance by aircraft_id
   const mxByAc = {};
@@ -1256,6 +1329,20 @@ async function refreshMonthView() {
     numDiv.className = "month-day-num";
     numDiv.textContent = cellDate.getDate();
     cell.appendChild(numDiv);
+
+    // Flight badge: only on days that have flights; click → popover with the list
+    const daySectors = sectorsByDate[ds] || [];
+    if (daySectors.length > 0) {
+      const badge = document.createElement("div");
+      badge.className = "month-flight-badge";
+      badge.innerHTML = `<i class="fas fa-plane"></i> ${daySectors.length} chặng`;
+      badge.title = "Bấm để xem danh sách chặng bay";
+      badge.addEventListener("click", e => {
+        e.stopPropagation();
+        showMonthFlightsPopover(badge, ds, daySectors, acRegById);
+      });
+      cell.appendChild(badge);
+    }
 
     // Maintenance bars: one bar per aircraft that has active maintenance this day
     const mxBarsDiv = document.createElement("div");
@@ -1322,6 +1409,69 @@ async function refreshMonthView() {
 
   updateDateLabel();
 }
+
+// ─── Month view: per-day flight list popover ─────────────────────────────────
+function closeMonthFlightsPopover() {
+  const old = doc("monthFlightsPopover");
+  if (old) old.remove();
+}
+
+function showMonthFlightsPopover(anchor, ds, sectors, acRegById) {
+  const wasOpenForSame = doc("monthFlightsPopover") && doc("monthFlightsPopover").dataset.date === ds;
+  closeMonthFlightsPopover();
+  if (wasOpenForSame) return;   // second click on the same badge toggles it closed
+
+  const useLCT = state.timezone === "LCT";
+  const tzLabel = useLCT ? "LCT" : "UTC";
+  const sorted = [...sectors].sort((a, b) =>
+    (acRegById[a.aircraft_id] || "").localeCompare(acRegById[b.aircraft_id] || "") ||
+    (a.dep_utc || "").localeCompare(b.dep_utc || ""));
+  const t = (hhmm, code) => useLCT ? applyTZDisplay(hhmm, code) : hhmm;
+
+  const rows = sorted.map(s => `<tr data-sid="${s.id}">
+      <td>${_escHtml(acRegById[s.aircraft_id] || "?")}</td>
+      <td>${_escHtml(s.flight_number || "—")}</td>
+      <td>${_escHtml(s.origin)}→${_escHtml(s.destination)}</td>
+      <td>${t(s.dep_utc, s.origin)}–${t(s.arr_utc, s.destination)}</td>
+      <td>${_escHtml(s.service_code || "J")}</td></tr>`).join("");
+
+  const pop = document.createElement("div");
+  pop.id = "monthFlightsPopover";
+  pop.className = "month-flights-popover";
+  pop.dataset.date = ds;
+  pop.innerHTML = `
+    <div class="mfp-head">
+      <b>${ds}</b> — ${sorted.length} chặng bay <span class="mfp-tz">(${tzLabel})</span>
+      <button class="mfp-close" title="Đóng">&times;</button>
+    </div>
+    <div class="mfp-body"><table>
+      <thead><tr><th>Tàu</th><th>Số hiệu</th><th>Chặng</th><th>Giờ</th><th>SVC</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>
+    <div class="mfp-foot"><button class="btn btn-secondary btn-sm" id="mfpOpenDay"><i class="fas fa-calendar-day"></i> Mở ngày này</button></div>`;
+  document.body.appendChild(pop);
+
+  // Position next to the badge, kept inside the viewport
+  const r = anchor.getBoundingClientRect();
+  const pw = pop.offsetWidth, ph = pop.offsetHeight;
+  let left = r.left;
+  let top = r.bottom + 4;
+  if (left + pw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - pw - 8);
+  if (top + ph > window.innerHeight - 8) top = Math.max(8, r.top - ph - 4);
+  pop.style.left = left + "px";
+  pop.style.top = top + "px";
+
+  pop.addEventListener("click", e => e.stopPropagation());
+  pop.querySelector(".mfp-close").addEventListener("click", closeMonthFlightsPopover);
+  pop.querySelector("#mfpOpenDay").addEventListener("click", () => {
+    closeMonthFlightsPopover();
+    state.currentDate = ds;
+    doc("currentDate").value = ds;
+    setViewMode("day");
+  });
+}
+
+document.addEventListener("click", closeMonthFlightsPopover);
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeMonthFlightsPopover(); });
 
 // ─── Display helpers (used by week/month views) ───────────────────────────────
 function applyTZDisplay(utcTime, airportCode) {
@@ -2119,9 +2269,15 @@ function handleSectorRightClick(sector, x, y) {
   if (sector.status === "cancelled") {
     doc("cmCancel").classList.add("hidden");
     doc("cmRestore").classList.remove("hidden");
+    doc("cmDelete").classList.remove("hidden");
+    doc("cmDelete").innerHTML = `<i class="fas fa-trash"></i> Xoá vĩnh viễn`;
   } else {
+    // Active sector: "Huỷ chuyến" moves it to the HUỶ row (restorable for 24h);
+    // permanent delete is only offered from the HUỶ row.
     doc("cmCancel").classList.remove("hidden");
+    doc("cmCancel").innerHTML = `<i class="fas fa-ban"></i> Huỷ chuyến (vào dòng HUỶ)`;
     doc("cmRestore").classList.add("hidden");
+    doc("cmDelete").classList.add("hidden");
   }
 
   // Position: prefer below-right, but flip if near edge
@@ -2904,6 +3060,43 @@ async function clearDatabasePassword(id) {
 }
 
 // ─── Service Code management ──────────────────────────────────────────────────
+// ─── Mass SVC by flight number (Quy tắc → SVC theo số hiệu) ──────────────────
+async function runSvcMass(dryRun) {
+  const payload = {
+    flight_number: doc("svcMassFlight").value.trim(),
+    service_code : doc("svcMassCode").value,
+    start_date   : doc("svcMassFrom").value,
+    end_date     : doc("svcMassTo").value,
+    dry_run      : !!dryRun,
+  };
+  const out = doc("svcMassResult");
+  if (!payload.flight_number || !payload.start_date || !payload.end_date || !payload.service_code) {
+    alert("Nhập đủ số hiệu, service code và khoảng ngày"); return;
+  }
+  if (payload.end_date < payload.start_date) { alert("Ngày kết thúc phải sau ngày bắt đầu"); return; }
+  if (!dryRun && !confirm(`Đổi Service Code của số hiệu ${payload.flight_number} từ ${payload.start_date} đến ${payload.end_date} thành ${payload.service_code}?`)) return;
+  try {
+    const res = await fetch("/api/sectors/bulk-service-code", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    const dates = (data.dates || []);
+    const dateTxt = dates.length ? ` (${dates.slice(0, 10).join(", ")}${dates.length > 10 ? "…" : ""})` : "";
+    out.innerHTML = dryRun
+      ? `Tìm thấy <b>${data.matched}</b> chặng${dateTxt}; <b>${data.would_change}</b> chặng sẽ được đổi sang <b>${payload.service_code}</b>.`
+      : `Đã đổi <b>${data.changed}</b>/${data.matched} chặng sang <b>${payload.service_code}</b>.`;
+    if (!dryRun) {
+      showToast(`Đã cập nhật SVC cho ${data.changed} chặng`, "success");
+      await refreshView();
+    }
+  } catch (e) {
+    out.textContent = "Lỗi: " + e.message;
+  }
+}
+
 function populateServiceCodeSelects() {
   const codes = state.serviceCodes || [];
   const opts = codes.map(sc => `<option value="${sc.code}">${sc.code} - ${sc.status}</option>`).join("")
@@ -2921,6 +3114,13 @@ function populateServiceCodeSelects() {
     const prevVal = regSvcSel.value;
     regSvcSel.innerHTML = opts;
     if (prevVal) regSvcSel.value = prevVal;
+  }
+
+  const massSvcSel = doc("svcMassCode");
+  if (massSvcSel) {
+    const prevVal = massSvcSel.value;
+    massSvcSel.innerHTML = opts;
+    if (prevVal) massSvcSel.value = prevVal;
   }
 
   // Timetable export filter: multi-select (no selection = "Tất cả")
@@ -3455,6 +3655,20 @@ function _renderTTRows(container, data) {
     ? `<th class="roster-col">Crew Set</th><th class="roster-col">AC</th><th class="roster-col">Flight Time</th><th class="roster-col">Sign On</th><th class="roster-col">Sign Off</th><th class="roster-col">FDP</th><th class="roster-col">Duty Time</th><th class="roster-col">Type</th><th class="roster-col">Crew Rest</th>`
     : "";
 
+  // Extra timezone column: when the main display is UTC, show an additional
+  // "Local Time" column (and vice-versa when main display is LCT, show UTC).
+  // flight_date / Day are NOT affected by this — they always follow the main
+  // selected timezone (data.timezone), per the existing override logic in
+  // export.py (LCT mode overrides flight_date/day_of_week to the LCT date).
+  const extraTzLabel = data.timezone === "UTC" ? "Local Time" : "UTC";
+  const extraTzHdr = `<th>Cất (${extraTzLabel})</th><th>Hạ (${extraTzLabel})</th>`;
+  function extraTzCells(r) {
+    const dep = data.timezone === "UTC" ? r.dep_lct : r.dep_utc;
+    const arr = data.timezone === "UTC" ? r.arr_lct : r.arr_utc;
+    return `<td>${dep || ""}</td><td>${arr || ""}</td>`;
+  }
+
+
   // Cache flat per-row roster data for Excel export
   // Each entry: { crewSet, acLabel, ft, signOn, signOff, fdp, dutyTime, crewRestType, crewRest } or null
   if (isDailyRoster && spans.length > 0) {
@@ -3566,7 +3780,7 @@ function _renderTTRows(container, data) {
     const sorted = _sortTTRows([...displayRows], "route");
     const hdr = `<tr>
       <th>Tàu</th><th>Chặng bay</th><th>Chuyến</th><th>SVC</th>
-      <th>Cất (${data.timezone})</th><th>Hạ (${data.timezone})</th>
+      <th>Cất (${data.timezone})</th><th>Hạ (${data.timezone})</th>${extraTzHdr}
       <th>Block</th><th>Distance</th><th>Ngày bay</th><th>Day</th><th>Số CB</th><th>Ghế</th>${rHdr}</tr>`;
     let rowsHtml = "";
     let lastRoute = "";
@@ -3580,7 +3794,7 @@ function _renderTTRows(container, data) {
         <td style="font-weight:${showRoute ? "bold" : "normal"}">${showRoute ? route : ""}</td>
         <td>${r.flight_number || ""}</td>
         <td>${r.service_code || "J"}</td>
-        <td>${r.dep_display}</td><td>${r.arr_display}</td>
+        <td>${r.dep_display}</td><td>${r.arr_display}</td>${extraTzCells(r)}
         <td>${minToHHMM(r.block_time_minutes)}</td>
         <td>${r.distance_km || ""}</td>
         <td>${r.date_range || r.flight_date || ""}</td>
@@ -3625,7 +3839,7 @@ function _renderTTRows(container, data) {
     }
     const hdr = `<tr>
       <th>Tàu</th><th>Chặng bay</th><th>Chuyến</th><th>SVC</th>
-      <th>Cất (${data.timezone})</th><th>Hạ (${data.timezone})</th>
+      <th>Cất (${data.timezone})</th><th>Hạ (${data.timezone})</th>${extraTzHdr}
       <th>Block</th><th>Distance</th><th>Ngày bay</th><th>Day</th><th>Số CB</th><th>Ghế</th>${rHdr}</tr>`;
     const rowsHtml = displayRows.map((r, idx) => {
       const isManual = state._crewSetOverrides && state._crewSetOverrides[_rowKey(r)] !== undefined;
@@ -3634,7 +3848,7 @@ function _renderTTRows(container, data) {
       <td>${r.route || r.origin + "-" + r.destination}</td>
       <td>${r.flight_number || ""}</td>
       <td>${r.service_code || "J"}</td>
-      <td>${r.dep_display}</td><td>${r.arr_display}</td>
+      <td>${r.dep_display}</td><td>${r.arr_display}</td>${extraTzCells(r)}
       <td>${minToHHMM(r.block_time_minutes)}</td>
       <td>${r.distance_km || ""}</td>
       <td>${r.date_range || r.flight_date || ""}</td><td>${r.day_of_week}</td>
@@ -3650,14 +3864,14 @@ function _renderTTRows(container, data) {
   } else {
     const hdr = `<tr>
       <th>Tàu</th><th>Chặng bay</th><th>Chuyến</th><th>SVC</th>
-      <th>Cất (${data.timezone})</th><th>Hạ (${data.timezone})</th>
+      <th>Cất (${data.timezone})</th><th>Hạ (${data.timezone})</th>${extraTzHdr}
       <th>Block</th><th>Distance</th><th>Ngày bay</th><th>Day</th><th>Số CB</th><th>Ghế</th>${rHdr}</tr>`;
     const rowsHtml = displayRows.map((r, idx) => `<tr>
       <td>${r.aircraft ? r.aircraft.join(", ") : ""}</td>
       <td>${r.route || r.origin + "-" + r.destination}</td>
       <td>${r.flight_number || ""}</td>
       <td>${r.service_code || "J"}</td>
-      <td>${r.dep_display}</td><td>${r.arr_display}</td>
+      <td>${r.dep_display}</td><td>${r.arr_display}</td>${extraTzCells(r)}
       <td>${minToHHMM(r.block_time_minutes)}</td>
       <td>${r.distance_km || ""}</td>
       <td>${r.date_range}</td><td>${r.day_of_week}</td>
@@ -4062,12 +4276,12 @@ async function cancelSectorsList(toCancel) {
 async function cancelSelectedSectors() {
   const selectedIds = gantt.getSelectedSectorIds();
   if (selectedIds.length === 0) return;
-  const toCancel = state.sectors.filter(s => selectedIds.includes(s.id) && s.status !== "cancelled");
+  const toCancel = (state.allSectors || state.sectors).filter(s => selectedIds.includes(s.id) && s.status !== "cancelled");
   if (toCancel.length === 0) {
     showToast("Các chặng đã chọn đều đã bị huỷ", "warn");
     return;
   }
-  if (!confirm(`Huỷ ${toCancel.length} chặng bay đã chọn?`)) return;
+  if (!confirm(`Huỷ ${toCancel.length} chặng bay đã chọn?\nCác chặng sẽ được chuyển vào dòng HUỶ, có thể khôi phục trong 24h, sau đó tự động xoá vĩnh viễn.`)) return;
   await cancelSectorsList(toCancel);
   gantt._clearSelection();
 }
@@ -4098,7 +4312,7 @@ function bindContextMenu() {
     if (!_ctxSector) return;
     const selectedIds = gantt.getSelectedSectorIds();
     const toCancel = (selectedIds.length > 1 && selectedIds.includes(_ctxSector.id))
-      ? state.sectors.filter(s => selectedIds.includes(s.id))
+      ? (state.allSectors || state.sectors).filter(s => selectedIds.includes(s.id) && s.status !== "cancelled")
       : [_ctxSector];
     await cancelSectorsList(toCancel);
   });
@@ -4107,16 +4321,21 @@ function bindContextMenu() {
     if (!_ctxSector) return;
     const selectedIds = gantt.getSelectedSectorIds();
     const toRestore = (selectedIds.length > 1 && selectedIds.includes(_ctxSector.id))
-      ? state.sectors.filter(s => selectedIds.includes(s.id))
+      ? (state.allSectors || state.sectors).filter(s => selectedIds.includes(s.id) && s.status === "cancelled")
       : [_ctxSector];
     const ids = toRestore.map(s => s.id);
     const label = toRestore.length > 1
       ? `Khôi phục ${toRestore.length} chặng đã chọn`
-      : `Restore sector ${toRestore[0].origin}→${toRestore[0].destination}`;
-    if (toRestore.length > 1) {
-      await API.bulkRestoreSectors(ids);
-    } else {
-      await API.restoreSector(ids[0]);
+      : `Khôi phục ${toRestore[0].origin}→${toRestore[0].destination}`;
+    try {
+      if (toRestore.length > 1) {
+        await API.bulkRestoreSectors(ids);
+      } else {
+        await API.restoreSector(ids[0]);
+      }
+    } catch (e) {
+      alert("Không thể khôi phục: " + e.message);
+      return;
     }
     history.push({
       label,
@@ -4138,32 +4357,59 @@ function bindContextMenu() {
     if (!_ctxSector) return;
     const selectedIds = gantt.getSelectedSectorIds();
     const pool = state.allSectors || state.sectors;
-    const toDelete = (selectedIds.length > 1 && selectedIds.includes(_ctxSector.id))
+    const targets = (selectedIds.length > 1 && selectedIds.includes(_ctxSector.id))
       ? pool.filter(s => selectedIds.includes(s.id))
       : [_ctxSector];
-    const label = toDelete.length > 1
-      ? `${toDelete.length} chặng đã chọn`
-      : `${toDelete[0].origin}→${toDelete[0].destination}`;
-    if (!confirm(`Xoá ${label}?`)) return;
-    const deletedCopy = toDelete.map(s => ({ ...s }));
-    for (const s of toDelete) await API.deleteSector(s.id);
-    history.push({
-      label: `Delete ${toDelete.length} sector(s)`,
-      undo: async () => {
-        for (const s of deletedCopy) {
-          await API.createSector({ aircraft_id: s.aircraft_id, flight_date: s.flight_date,
-            origin: s.origin, destination: s.destination, dep_utc: s.dep_utc, arr_utc: s.arr_utc,
-            flight_number: s.flight_number, status: s.status, color: s.color || null, service_code: s.service_code || "J" });
-        }
-        await refreshGantt();
-      },
-      redo: async () => {
-        for (const s of deletedCopy) await API.deleteSector(s.id);
-        await refreshGantt();
-      },
-    });
-    await refreshGantt();
+    await deleteOrCancelSectors(targets);
   });
+}
+
+/**
+ * Two-step deletion:
+ *  - ACTIVE sectors are not deleted right away — they are moved to the "HUỶ"
+ *    row (soft-cancel). From there they can be restored within 24h, otherwise
+ *    the server permanently deletes them automatically.
+ *  - Sectors ALREADY in the HUỶ row are permanently deleted (after confirm).
+ */
+async function deleteOrCancelSectors(targets) {
+  if (!targets || targets.length === 0) return;
+  const active    = targets.filter(s => s.status !== "cancelled");
+  const cancelled = targets.filter(s => s.status === "cancelled");
+
+  if (active.length > 0) {
+    await cancelSectorsList(active);
+    showToast(`Đã chuyển ${active.length} chặng vào dòng HUỶ (tự xoá sau 24h nếu không khôi phục)`, "info");
+  }
+  if (cancelled.length === 0) return;
+
+  const label = cancelled.length > 1
+    ? `${cancelled.length} chặng trong dòng HUỶ`
+    : `${cancelled[0].origin}→${cancelled[0].destination} (dòng HUỶ)`;
+  const ok = await showConfirm(`Xoá VĨNH VIỄN ${label}? Không thể khôi phục từ dòng HUỶ nữa (vẫn có thể Undo ngay sau đó).`, "Xoá vĩnh viễn");
+  if (!ok) return;
+  const deletedCopy = cancelled.map(s => ({ ...s }));
+  for (const s of cancelled) await API.deleteSector(s.id).catch(() => {});
+  history.push({
+    label: `Xoá vĩnh viễn ${cancelled.length} chặng`,
+    undo: async () => {
+      for (const s of deletedCopy) {
+        await API.createSector({ aircraft_id: s.aircraft_id, flight_date: s.flight_date,
+          origin: s.origin, destination: s.destination, dep_utc: s.dep_utc, arr_utc: s.arr_utc,
+          flight_number: s.flight_number, status: s.status, color: s.color || null, service_code: s.service_code || "J" }).catch(() => {});
+      }
+      await refreshGantt();
+    },
+    redo: async () => {
+      const pool = state.allSectors || [];
+      for (const s of deletedCopy) {
+        const m = pool.find(x => x.aircraft_id === s.aircraft_id && x.flight_date === s.flight_date &&
+          x.origin === s.origin && x.destination === s.destination && x.dep_utc === s.dep_utc && x.status === "cancelled");
+        if (m) await API.deleteSector(m.id).catch(() => {});
+      }
+      await refreshGantt();
+    },
+  });
+  await refreshGantt();
 }
 
 // ─── Copy / Paste ─────────────────────────────────────────────────────────────
@@ -4932,18 +5178,16 @@ async function confirmPaste() {
 
 // ─── Import sectors from Excel template (date range + day-of-week pattern) ───
 function openImportPatternModal() {
-  doc("importPatternFrom").value = state.currentDate;
-  doc("importPatternTo").value   = state.currentDate;
   doc("importPatternFileInput").value = "";
   doc("importPatternModalOverlay").classList.remove("hidden");
 }
 
 function downloadImportPatternTemplate() {
   const rows = [
-    ["FLT", "TYPE", "REG", "AC", "DEP", "ARR", "STD", "STA", "DOO"],
-    [203,  "J", "VN-A129", "321", "HAN", "DAD", "3:05", "4:30", "1234567"],
-    [8567, "C", "VN-A129", "321", "DAD", "MFM", "5:50", "7:20", "1234567"],
-    [254,  "J", "VN-A129", "321", "SGN", "DAD", "6:20", "7:45", "1234567"],
+    ["Ngày", "FLT", "TYPE", "REG", "AC", "DEP", "ARR", "STD", "STA"],
+    ["01/12/2026", 203,  "J", "VN-A129", "321", "HAN", "DAD", "3:05", "4:30"],
+    ["01/12/2026", 8567, "C", "VN-A129", "321", "DAD", "MFM", "5:50", "7:20"],
+    ["02/12/2026", 254,  "J", "VN-A129", "321", "SGN", "DAD", "6:20", "7:45"],
   ];
   const ws = XLSX.utils.aoa_to_sheet(rows);
   ws["!cols"] = rows[0].map((h, i) => {
@@ -4956,18 +5200,12 @@ function downloadImportPatternTemplate() {
 }
 
 async function confirmImportPattern() {
-  const startDate = doc("importPatternFrom").value;
-  const endDate   = doc("importPatternTo").value;
-  if (!startDate || !endDate) { alert("Chọn khoảng ngày trước"); return; }
-  if (endDate < startDate) { alert("Ngày kết thúc phải sau ngày bắt đầu"); return; }
   const fileInput = doc("importPatternFileInput");
   const file = fileInput.files[0];
   if (!file) { alert("Chọn file Excel mẫu trước"); return; }
 
   const formData = new FormData();
   formData.append("file", file);
-  formData.append("start_date", startDate);
-  formData.append("end_date", endDate);
 
   try {
     showToast("Đang import chuyến bay...", "info");
@@ -4982,6 +5220,13 @@ async function confirmImportPattern() {
     const result = await res.json();
     closeModal("importPatternModalOverlay");
     history.clear();
+    // Jump to the first imported date so the new sectors are visible
+    if (result.first_date && result.first_date !== state.currentDate) {
+      state.currentDate = result.first_date;
+      doc("currentDate").value = result.first_date;
+      updateDateLabel();
+      updateSeasonBadge();
+    }
     await refreshView();
     let msg = `Đã tạo ${result.created} chuyến bay` +
       (result.skipped > 0 ? `, bỏ qua ${result.skipped} chuyến đã tồn tại` : "") + ".";
@@ -5205,6 +5450,25 @@ function bindAcContextMenu() {
   });
 }
 
+async function deleteAllAircraft() {
+  if (!isEditorRole()) return;
+  const n = state.aircraft.length;
+  if (n === 0) { showToast("Không có tàu bay nào để xoá", "warn"); return; }
+  if (!confirm(`XOÁ TOÀN BỘ ${n} tàu bay?\n\nTất cả chặng bay và lịch bảo dưỡng của các tàu này cũng sẽ bị xoá vĩnh viễn và KHÔNG thể hoàn tác.`)) return;
+  const typed = prompt(`Để xác nhận, nhập số lượng tàu sẽ bị xoá (${n}):`);
+  if (typed === null) return;
+  if (String(typed).trim() !== String(n)) { alert("Số nhập không khớp — đã huỷ thao tác."); return; }
+  try {
+    const r = await API.deleteAllAircraft();
+    history.clear();
+    state.aircraft = await API.getAircraft();
+    await refreshView();
+    showToast(`Đã xoá ${r.aircraft_deleted} tàu và ${r.sectors_deleted} chặng bay`, "success");
+  } catch (e) {
+    alert("Lỗi xoá tàu bay: " + e.message);
+  }
+}
+
 function openSwapModal(ac) {
   // Close any open modal overlays, inline forms, and context menus first
   document.querySelectorAll(".modal-overlay:not(.hidden)").forEach(m => m.classList.add("hidden"));
@@ -5384,7 +5648,7 @@ function bindUI() {
   const daysSelect = doc("daysShownSelect");
   if (daysSelect) {
     daysSelect.addEventListener("change", e => {
-      DAYS_SHOWN = parseInt(e.target.value, 10) || 3;
+      DAYS_SHOWN = parseInt(e.target.value, 10) || 7;
       if (state.viewMode === "day") refreshGantt();
     });
   }
@@ -5445,38 +5709,15 @@ function bindUI() {
       copySelectedSectors();
     }
 
-    // Delete key: delete all selected sectors
+    // Delete key: active → move to HUỶ row; already-cancelled → delete permanently
     if ((e.key === "Delete" || e.key === "Backspace") && !inInput) {
       const selectedIds = gantt.getSelectedSectorIds();
       if (selectedIds.length > 0) {
         e.preventDefault();
         const pool = state.allSectors || state.sectors;
-        const toDelete = pool.filter(s => selectedIds.includes(s.id));
-        if (toDelete.length === 0) return;
-        const label = toDelete.length > 1
-          ? `${toDelete.length} chặng đã chọn`
-          : `${toDelete[0].origin}→${toDelete[0].destination}`;
-        showConfirm(`Xoá ${label}?`, "Xoá chặng bay").then(async ok => {
-          if (!ok) return;
-          const deletedCopy = toDelete.map(s => ({ ...s }));
-          for (const s of toDelete) await API.deleteSector(s.id);
-          history.push({
-            label: `Delete ${toDelete.length} sector(s)`,
-            undo: async () => {
-              for (const s of deletedCopy) {
-                await API.createSector({ aircraft_id: s.aircraft_id, flight_date: s.flight_date,
-                  origin: s.origin, destination: s.destination, dep_utc: s.dep_utc, arr_utc: s.arr_utc,
-                  flight_number: s.flight_number, status: s.status, color: s.color || null, service_code: s.service_code || "J" });
-              }
-              await refreshGantt();
-            },
-            redo: async () => {
-              for (const s of deletedCopy) await API.deleteSector(s.id);
-              await refreshGantt();
-            },
-          });
-          await refreshGantt();
-        });
+        const targets = pool.filter(s => selectedIds.includes(s.id));
+        if (targets.length === 0) return;
+        deleteOrCancelSectors(targets).then(() => gantt._clearSelection());
       }
     }
 
@@ -5870,11 +6111,39 @@ function bindUI() {
 
 
 
-  // Audit log modal
+  // Mass SVC by flight number
+  const _btnDelAllAc = doc("btnDeleteAllAircraft");
+  if (_btnDelAllAc) _btnDelAllAc.addEventListener("click", deleteAllAircraft);
+  const _btnSvcMassPreview = doc("btnSvcMassPreview");
+  if (_btnSvcMassPreview) _btnSvcMassPreview.addEventListener("click", () => runSvcMass(true));
+  const _btnSvcMassApply = doc("btnSvcMassApply");
+  if (_btnSvcMassApply) _btnSvcMassApply.addEventListener("click", () => runSvcMass(false));
+  if (doc("svcMassFrom") && !doc("svcMassFrom").value) {
+    const t = state.currentDate || dateToStr(new Date());
+    doc("svcMassFrom").value = t;
+    doc("svcMassTo").value = t;
+  }
+
+  // Help modal
+  const _btnHelp = doc("btnHelp");
+  if (_btnHelp) _btnHelp.addEventListener("click", openHelpModal);
+  document.querySelectorAll(".help-tab").forEach(tab => {
+    tab.addEventListener("click", () => _showHelpSection(tab.dataset.help));
+  });
   const _btnRefreshAudit = doc("btnRefreshAudit");
   if (_btnRefreshAudit) _btnRefreshAudit.addEventListener("click", renderAuditLog);
   const _auditFilterEntity = doc("auditFilterEntity");
   if (_auditFilterEntity) _auditFilterEntity.addEventListener("change", renderAuditLog);
+  const _auditFilterAction = doc("auditFilterAction");
+  if (_auditFilterAction) _auditFilterAction.addEventListener("change", renderAuditLog);
+  let _auditDebounce = null;
+  ["auditFilterUser", "auditSearch"].forEach(id => {
+    const el = doc(id);
+    if (el) el.addEventListener("input", () => {
+      clearTimeout(_auditDebounce);
+      _auditDebounce = setTimeout(renderAuditLog, 300);
+    });
+  });
 
   // Maintenance modal
   const _btnSaveMx = doc("btnSaveMaintenance");

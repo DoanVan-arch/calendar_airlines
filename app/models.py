@@ -54,6 +54,7 @@ class FlightSector(Base):
     sequence = Column(Integer, default=0)
     color = Column(String(20), nullable=True)      # override color for this sector
     service_code = Column(String(10), default="J", nullable=True)  # J=Regular, C=Charter, P=Ferry (references service_codes.code)
+    cancelled_at = Column(DateTime, nullable=True)  # UTC time moved to "HUỶ" row; auto-deleted after 24h
 
 
 class ServiceCode(Base):

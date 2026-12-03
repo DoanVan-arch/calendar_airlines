@@ -22,6 +22,7 @@ const API = (() => {
     createAircraft: (d)        => req("POST",   "/api/aircraft/", d),
     updateAircraft: (id, d)    => req("PUT",    `/api/aircraft/${id}`, d),
     deleteAircraft: (id)       => req("DELETE", `/api/aircraft/${id}`),
+    deleteAllAircraft: ()      => req("DELETE", "/api/aircraft/"),
     reorderAircraft: (order)   => req("PUT",    "/api/aircraft/reorder/batch", order),
 
     // ── Sectors ──────────────────────────────────────────────
@@ -35,6 +36,7 @@ const API = (() => {
     bulkCancelSectors: (ids)   => req("POST",  "/api/sectors/bulk-cancel", { sector_ids: ids }),
     bulkRestoreSectors: (ids)  => req("POST",  "/api/sectors/bulk-restore", { sector_ids: ids }),
     getWarnings: (date)        => req("GET",   `/api/sectors/warnings?date=${date}`),
+    getWarningsPeriod: (s, e)  => req("GET",   `/api/sectors/warnings/period?start=${s}&end=${e}`),
     swapAircraft: (d)          => req("POST",  "/api/sectors/swap-aircraft", d),
     clearSectorColors: (acId)  => req("POST",  `/api/sectors/clear-colors/aircraft/${acId}`, {}),
 

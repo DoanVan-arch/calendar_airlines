@@ -2463,3 +2463,42 @@ body {
 .cal-selected-tag { font-size:11px; background:var(--accent); color:#fff; padding:2px 8px; border-radius:10px; cursor:pointer; }
 .cal-selected-tag:hover { opacity:0.8; }
 
+
+/* Audit log action tags */
+.audit-act { display:inline-block; padding:1px 8px; border-radius:10px; font-size:11px; font-weight:600; white-space:nowrap; background:var(--bg-surface2); }
+.audit-act-create  { background:rgba(34,197,94,.15);  color:#22c55e; }
+.audit-act-update  { background:rgba(59,130,246,.15); color:#3b82f6; }
+.audit-act-cancel  { background:rgba(245,158,11,.15); color:#f59e0b; }
+.audit-act-restore { background:rgba(20,184,166,.15); color:#14b8a6; }
+.audit-act-delete  { background:rgba(239,68,68,.15);  color:#ef4444; }
+
+/* Cancelled-row countdown badge on sector blocks */
+.sector-block.cancelled .cancel-countdown { position:absolute; right:3px; top:1px; font-size:9px; opacity:.85; }
+.ac-label-cancelled .ac-bh { font-size:10px; }
+
+/* Help / user guide */
+.help-body { max-height:72vh; overflow-y:auto; font-size:13px; line-height:1.6; }
+.help-tabs { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:10px; border-bottom:1px solid var(--border); padding-bottom:8px; position:sticky; top:0; background:var(--bg-panel); z-index:1; }
+.help-tab { background:transparent; border:1px solid var(--border); color:var(--text); border-radius:14px; padding:3px 10px; font-size:12px; cursor:pointer; }
+.help-tab.active, .help-tab:hover { background:var(--accent); color:#fff; border-color:var(--accent); }
+.help-your-role { margin:4px 0 10px; padding:6px 10px; border-radius:6px; background:rgba(59,130,246,.12); font-size:12px; }
+.help-section h3 { margin:14px 0 6px; font-size:15px; }
+.help-section h4 { margin:10px 0 4px; font-size:13px; }
+.help-section ul, .help-section ol { padding-left:20px; margin:4px 0; }
+.help-section li { margin:3px 0; }
+.help-table { margin:6px 0 10px; font-size:12px; }
+.help-section kbd { display:inline-block; padding:0 5px; border:1px solid var(--border); border-bottom-width:2px; border-radius:4px; font-size:11px; background:var(--bg-surface2); }
+.help-section code { background:var(--bg-surface2); padding:0 4px; border-radius:3px; }
+
+/* Month view: flight badge + popover */
+.month-flight-badge { display:inline-block; margin:2px 0; padding:1px 8px; border-radius:10px; font-size:11px; font-weight:600; cursor:pointer; background:rgba(59,130,246,.18); color:#3b82f6; border:1px solid rgba(59,130,246,.45); }
+.month-flight-badge:hover { background:#3b82f6; color:#fff; }
+.month-flights-popover { position:fixed; z-index:3000; min-width:320px; max-width:460px; background:var(--bg-panel); color:var(--text); border:1px solid var(--border); border-radius:8px; box-shadow:0 8px 28px rgba(0,0,0,.35); font-size:12px; }
+.mfp-head { display:flex; align-items:center; gap:6px; padding:8px 10px; border-bottom:1px solid var(--border); }
+.mfp-tz { color:var(--text-muted); font-size:11px; }
+.mfp-close { margin-left:auto; background:transparent; border:none; color:var(--text); font-size:18px; cursor:pointer; line-height:1; }
+.mfp-body { max-height:300px; overflow-y:auto; }
+.mfp-body table { width:100%; border-collapse:collapse; }
+.mfp-body th { position:sticky; top:0; background:var(--bg-surface2); text-align:left; padding:4px 8px; font-size:11px; }
+.mfp-body td { padding:3px 8px; border-top:1px solid var(--border); white-space:nowrap; }
+.mfp-foot { padding:6px 10px; border-top:1px solid var(--border); text-align:right; }

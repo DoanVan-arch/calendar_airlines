@@ -1,6 +1,6 @@
 /* gantt.js – Renders the Gantt chart and handles drag-and-drop */
 
-let DAYS_SHOWN  = 3;         // default number of days rendered in the infinite ruler
+let DAYS_SHOWN  = 7;         // default number of days rendered in the infinite ruler
 const MINUTES_PER_DAY = 1440;
 function MINUTES_TOTAL() { return DAYS_SHOWN * MINUTES_PER_DAY; }  // computed dynamically
 let PX_PER_MIN   = 2;       // zoom: 2px per minute → 2880px per day
@@ -302,10 +302,9 @@ class GanttChart {
       this._addAircraftRow(ac, sectors.filter(s => s.aircraft_id === ac.id && s.status === "active"));
     }
 
-    // Cancelled row
-    if (cancelled.length > 0) {
-      this._addCancelledRow(cancelled);
-    }
+    // Cancelled ("HUỶ") row — always shown (even when empty) so users can
+    // see where cancelled sectors go; they are auto-deleted 24h after cancel.
+    this._addCancelledRow(cancelled);
 
     // Set total width — rows and ruler must match for column alignment
     const totalW = MINUTES_TOTAL() * PX_PER_MIN;
@@ -600,7 +599,7 @@ class GanttChart {
     lbl.innerHTML = `
       <span class="ac-reg">⊗ HUỶ</span>
       <span class="ac-sub">${cancelled.length} chuyến</span>
-      <span class="ac-bh">cancelled</span>`;
+      <span class="ac-bh" title="Chặng bị huỷ nằm ở đây 24h để có thể khôi phục, sau đó tự động xoá vĩnh viễn">chờ xoá 24h</span>`;
     this.$labelCol.appendChild(lbl);
 
     const row = document.createElement("div");
@@ -855,6 +854,16 @@ class GanttChart {
 
     el.innerHTML = `<div class="sector-col-left">${leftParts.join("")}</div>${rightPart}`;
 
+    // Cancelled sectors: show remaining time before automatic permanent deletion
+    let cancelRemainStr = "";
+    if (sector.status === "cancelled" && sector.cancelled_at) {
+      const raw = String(sector.cancelled_at);
+      const cAt = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(raw) ? raw : raw + "Z").getTime();
+      const remainMin = Math.max(0, Math.round((cAt + 24 * 3600 * 1000 - Date.now()) / 60000));
+      cancelRemainStr = `${Math.floor(remainMin / 60)}h${String(remainMin % 60).padStart(2, "0")}`;
+      if (width >= 60) el.insertAdjacentHTML("beforeend", `<span class="cancel-countdown">⏳${cancelRemainStr}</span>`);
+    }
+
     // Rich tooltip with both UTC and LCT per airport
     const depAp = this._airports[sector.origin];
     const arrAp = this._airports[sector.destination];
@@ -869,7 +878,8 @@ class GanttChart {
       `Arr UTC:${sector.arr_utc}  LCT(+${arrOff}): ${arrLCT}`,
       `Block: ${btMin}′ (${btStr})`,
       sector.service_code ? `SVC: ${sector.service_code}` : "",
-      sector.status === "cancelled" ? "⊗ ĐÃ HUỶ" : "",
+      sector.status === "cancelled" ? "⊗ ĐÃ HUỶ — chuột phải để Khôi phục hoặc Xoá vĩnh viễn" : "",
+      sector.status === "cancelled" && cancelRemainStr ? `⏳ Tự động xoá sau ${cancelRemainStr} nếu không khôi phục` : "",
       sector.status !== "cancelled" ? "↔ Kéo để thay đổi giờ bay" : "",
       sector.status !== "cancelled" ? "⇧+Kéo sang dòng khác để chuyển cả line" : "",
     ].filter(Boolean).join("\n");

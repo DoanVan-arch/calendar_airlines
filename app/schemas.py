@@ -112,6 +112,9 @@ class FlightSectorUpdate(BaseModel):
 
 class FlightSectorOut(FlightSectorBase):
     id: int
+    # UTC timestamp when the sector was moved to the "HUỶ" row. Cancelled
+    # sectors are permanently deleted 24h after this unless restored.
+    cancelled_at: Optional[datetime] = None
     model_config = {"from_attributes": True}
 
 

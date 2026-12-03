@@ -102,6 +102,32 @@ def delete_aircraft(request: Request, aircraft_id: int, db: Session = Depends(ge
     db.commit()
 
 
+@router.delete("/", status_code=200)
+def delete_all_aircraft(request: Request, db: Session = Depends(get_db)):
+    """Delete EVERY aircraft together with all their flight sectors and
+    maintenance blocks. Irreversible — the UI asks for explicit confirmation."""
+    require_editor(request)
+    from ..models import MaintenanceBlock, AuditLog
+    from datetime import datetime
+    from .auth import get_session
+    n_ac = db.query(Aircraft).count()
+    n_sec = db.query(FlightSector).count()
+    db.query(FlightSector).delete()
+    db.query(MaintenanceBlock).delete()
+    db.query(Aircraft).delete()
+    sess = get_session(request)
+    db.add(AuditLog(
+        timestamp=datetime.utcnow(),
+        username=sess["username"] if sess else "system",
+        action="DELETE",
+        entity="aircraft",
+        entity_id=None,
+        detail=f"Xoá toàn bộ tàu bay: {n_ac} tàu, {n_sec} chặng bay",
+    ))
+    db.commit()
+    return {"ok": True, "aircraft_deleted": n_ac, "sectors_deleted": n_sec}
+
+
 @router.put("/reorder/batch", status_code=200)
 def reorder_aircraft(request: Request, order: List[dict], db: Session = Depends(get_db)):
     """Accepts [{id, line_order}, ...] and updates line_order for each aircraft."""

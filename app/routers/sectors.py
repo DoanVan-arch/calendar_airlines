@@ -16,19 +16,63 @@ router = APIRouter()
 
 
 # ── helpers ────────────────────────────────────────────────────────────────────
-def _audit(db: Session, request: Request, action: str, sector: FlightSector):
-    sess = get_session(request)
+# Cancelled sectors stay in the "HUỶ" row for this long (so the user can still
+# restore them), then are permanently deleted automatically.
+CANCEL_RETENTION = timedelta(hours=24)
+
+
+def _sector_desc(db: Session, sector: FlightSector) -> str:
+    """Human-readable one-line description of a sector for the audit log."""
+    ac = db.query(Aircraft).filter(Aircraft.id == sector.aircraft_id).first()
+    reg = ac.registration if ac else f"AC#{sector.aircraft_id}"
+    fn = f" {sector.flight_number}" if sector.flight_number else ""
+    return (f"{reg}{fn} {sector.origin}→{sector.destination} "
+            f"{sector.flight_date} {sector.dep_utc}-{sector.arr_utc} UTC")
+
+
+def _audit(db: Session, request: Optional[Request], action: str, sector: FlightSector,
+           extra: Optional[str] = None):
+    sess = get_session(request) if request is not None else None
     username = sess["username"] if sess else "system"
-    detail = f"{sector.origin}→{sector.destination} {sector.flight_date} {sector.dep_utc}-{sector.arr_utc}"
+    detail = _sector_desc(db, sector)
+    if extra:
+        detail = f"{detail} | {extra}"
     db.add(AuditLog(
         timestamp=datetime.utcnow(),
         username=username,
         action=action,
         entity="sector",
         entity_id=sector.id,
-        detail=detail,
+        detail=detail[:500],
     ))
     db.commit()
+
+
+def _purge_expired_cancelled(db: Session) -> int:
+    """Permanently delete sectors that have been in the "HUỶ" row for more than
+    CANCEL_RETENTION without being restored. Legacy cancelled sectors with no
+    cancelled_at timestamp get one now (their 24h countdown starts now)."""
+    now = datetime.utcnow()
+    legacy = db.query(FlightSector).filter(
+        FlightSector.status == "cancelled", FlightSector.cancelled_at.is_(None)
+    ).all()
+    for s in legacy:
+        s.cancelled_at = now
+    if legacy:
+        db.commit()
+
+    expired = db.query(FlightSector).filter(
+        FlightSector.status == "cancelled",
+        FlightSector.cancelled_at < now - CANCEL_RETENTION,
+    ).all()
+    for s in expired:
+        _audit(db, None, "PURGE", s, "Tự động xoá sau 24h nằm trong dòng HUỶ")
+        db.delete(s)
+    if expired:
+        db.commit()
+    return len(expired)
+
+
 def time_to_minutes(hhmm: str) -> int:
     h, m = map(int, hhmm.split(":"))
     return h * 60 + m
@@ -106,6 +150,7 @@ def list_sectors(
     db: Session = Depends(get_db),
 ):
     q = db.query(FlightSector)
+    _purge_expired_cancelled(db)
     if date:
         q = q.filter(FlightSector.flight_date == date)
     if aircraft_id:
@@ -119,6 +164,7 @@ def list_sectors_period(
     end: str = Query(...),
     db: Session = Depends(get_db),
 ):
+    _purge_expired_cancelled(db)
     return (
         db.query(FlightSector)
         .filter(FlightSector.flight_date >= start, FlightSector.flight_date <= end)
@@ -162,11 +208,20 @@ def update_sector(request: Request, sector_id: int, payload: FlightSectorUpdate,
     # Only check overlap for active sectors
     if status == "active" and dep and arr:
         _check_overlap(db, ac_id, f_date, dep, arr, exclude_id=sector_id)
+    # Record what actually changed for the audit log ("field: old → new")
+    changes = []
+    for field, value in updates.items():
+        old = getattr(sector, field)
+        if old != value:
+            changes.append(f"{field}: {old if old not in (None, '') else '∅'} → {value if value not in (None, '') else '∅'}")
     for field, value in updates.items():
         setattr(sector, field, value)
+    if "status" in updates:
+        sector.cancelled_at = datetime.utcnow() if status == "cancelled" else None
     db.commit()
     db.refresh(sector)
-    _audit(db, request, "UPDATE", sector)
+    if changes:
+        _audit(db, request, "UPDATE", sector, "; ".join(changes))
     return sector
 
 
@@ -176,7 +231,8 @@ def delete_sector(request: Request, sector_id: int, db: Session = Depends(get_db
     sector = db.query(FlightSector).filter(FlightSector.id == sector_id).first()
     if not sector:
         raise HTTPException(404, "Sector not found")
-    _audit(db, request, "DELETE", sector)
+    _audit(db, request, "DELETE", sector,
+           "Xoá vĩnh viễn từ dòng HUỶ" if sector.status == "cancelled" else "Xoá vĩnh viễn")
     try:
         db.delete(sector)
         db.commit()
@@ -191,14 +247,18 @@ def delete_sector(request: Request, sector_id: int, db: Session = Depends(get_db
 
 @router.post("/{sector_id}/cancel", response_model=FlightSectorOut)
 def cancel_sector(request: Request, sector_id: int, db: Session = Depends(get_db)):
+    """Move a sector to the "HUỶ" row (soft-cancel). It is NOT deleted yet: it
+    can be restored within 24h, after which it is permanently deleted
+    automatically (or the user can delete it right away from the HUỶ row)."""
     require_editor(request)
     sector = db.query(FlightSector).filter(FlightSector.id == sector_id).first()
     if not sector:
         raise HTTPException(404, "Sector not found")
     sector.status = "cancelled"
+    sector.cancelled_at = datetime.utcnow()
     db.commit()
     db.refresh(sector)
-    _audit(db, request, "CANCEL", sector)
+    _audit(db, request, "CANCEL", sector, "Chuyển vào dòng HUỶ (tự xoá sau 24h nếu không khôi phục)")
     return sector
 
 
@@ -208,25 +268,30 @@ def restore_sector(request: Request, sector_id: int, db: Session = Depends(get_d
     sector = db.query(FlightSector).filter(FlightSector.id == sector_id).first()
     if not sector:
         raise HTTPException(404, "Sector not found")
+    _check_overlap(db, sector.aircraft_id, sector.flight_date,
+                   sector.dep_utc, sector.arr_utc, exclude_id=sector.id)
     sector.status = "active"
+    sector.cancelled_at = None
     db.commit()
     db.refresh(sector)
-    _audit(db, request, "RESTORE", sector)
+    _audit(db, request, "RESTORE", sector, "Khôi phục từ dòng HUỶ")
     return sector
 
 
 @router.post("/bulk-cancel")
 def bulk_cancel_sectors(request: Request, payload: BulkCancelPayload, db: Session = Depends(get_db)):
-    """Cancel multiple sectors at once."""
+    """Move multiple sectors to the "HUỶ" row at once (soft-cancel)."""
     require_editor(request)
     sectors = db.query(FlightSector).filter(FlightSector.id.in_(payload.sector_ids)).all()
+    now = datetime.utcnow()
     results = []
     for sector in sectors:
         sector.status = "cancelled"
+        sector.cancelled_at = now
         results.append(sector.id)
     db.commit()
     for sector in sectors:
-        _audit(db, request, "CANCEL", sector)
+        _audit(db, request, "CANCEL", sector, "Chuyển vào dòng HUỶ (tự xoá sau 24h nếu không khôi phục)")
     return {"ok": True, "cancelled": results}
 
 
@@ -238,10 +303,11 @@ def bulk_restore_sectors(request: Request, payload: BulkCancelPayload, db: Sessi
     results = []
     for sector in sectors:
         sector.status = "active"
+        sector.cancelled_at = None
         results.append(sector.id)
     db.commit()
     for sector in sectors:
-        _audit(db, request, "RESTORE", sector)
+        _audit(db, request, "RESTORE", sector, "Khôi phục từ dòng HUỶ")
     return {"ok": True, "restored": results}
 
 
@@ -328,28 +394,29 @@ def clear_sector_colors(request: Request, ac_id: int, db: Session = Depends(get_
 
 
 # ── Warnings ───────────────────────────────────────────────────────────────────
-@router.get("/warnings")
-def get_warnings(
-    date: str = Query(...),
-    db: Session = Depends(get_db),
-):
-    """Return list of warnings for all aircraft on the given date."""
-    warnings = []
-
-    # Load reference rules
+def _load_warnings_reference_data(db: Session):
+    """Load all the reference/rule tables needed to compute warnings. Shared
+    helper so that batched multi-date warning computation (used by the Gantt
+    view, which needs warnings for every visible day) only has to load these
+    mostly-static, rarely-changing tables ONCE per request instead of once per
+    date — this used to be the main cost of refreshing the Gantt after any
+    sector change, since the UI fetches warnings for every visible day."""
     bt_rules = {
         f"{r.origin}-{r.destination}": r.block_time_minutes
         for r in db.query(BlockTimeRule).all()
     }
     tat_map = {r.station: r.min_tat_minutes for r in db.query(TATRule).all()}
-    # Mass TAT defaults
     default_tat_domestic = tat_map.pop("__DOMESTIC__", 40)
     default_tat_intl = tat_map.pop("__INTL__", 60)
     default_tat_dom_to_intl = tat_map.pop("__DOM_TO_INTL__", 60)
     default_tat_intl_to_dom = tat_map.pop("__INTL_TO_DOM__", 60)
-    # Build airport timezone lookup for domestic/intl classification
     airport_tz = {ap.code: ap.timezone_offset for ap in db.query(Airport).all()}
     airport_dom = {ap.code: bool(ap.is_domestic) for ap in db.query(Airport).all()}
+
+    def is_dom(code):
+        if not code:
+            return True  # assume domestic if unknown
+        return airport_dom.get(code, True)  # default domestic
 
     def _get_tat(station: str, prev_origin, prev_dest,
                  next_origin, next_dest) -> int:
@@ -358,11 +425,6 @@ def get_warnings(
         because the type change requires a different handling regardless of the station.
         Unknown airports default to domestic to avoid false positives.
         """
-        def is_dom(code):
-            if not code:
-                return True  # assume domestic if unknown
-            return airport_dom.get(code, True)  # default domestic
-
         # Check transition first: inbound leg is domestic only if BOTH endpoints are domestic
         if prev_origin and prev_dest and next_origin and next_dest:
             inbound_dom  = is_dom(prev_origin) and is_dom(prev_dest)
@@ -375,13 +437,33 @@ def get_warnings(
         # Fallback: station-based domestic/intl default
         is_domestic = is_dom(station)
         return default_tat_domestic if is_domestic else default_tat_intl
-    # Build curfew lookup: {code: (open, close)} — only airports with curfew set
+
     airport_curfew = {}
     for ap in db.query(Airport).all():
         if ap.curfew_open and ap.curfew_close:
             airport_curfew[ap.code] = (ap.curfew_open, ap.curfew_close)
 
     aircraft_list = db.query(Aircraft).order_by(Aircraft.line_order).all()
+
+    return {
+        "bt_rules": bt_rules,
+        "airport_tz": airport_tz,
+        "airport_curfew": airport_curfew,
+        "get_tat": _get_tat,
+        "aircraft_list": aircraft_list,
+    }
+
+
+def _compute_warnings_for_date(db: Session, date: str, ref: dict) -> list:
+    """Compute the warnings list for a single date, using reference data
+    already loaded via _load_warnings_reference_data() (shared across dates
+    when called in a loop by the batched /warnings/period endpoint)."""
+    warnings = []
+    bt_rules = ref["bt_rules"]
+    airport_tz = ref["airport_tz"]
+    airport_curfew = ref["airport_curfew"]
+    _get_tat = ref["get_tat"]
+    aircraft_list = ref["aircraft_list"]
 
     for ac in aircraft_list:
         # Active sectors for this date, sorted by departure
@@ -640,7 +722,50 @@ def get_warnings(
                     ),
                 })
 
+    return warnings
+
+
+@router.get("/warnings")
+def get_warnings(
+    date: str = Query(...),
+    db: Session = Depends(get_db),
+):
+    """Return list of warnings for all aircraft on the given date."""
+    ref = _load_warnings_reference_data(db)
+    warnings = _compute_warnings_for_date(db, date, ref)
     return {"date": date, "warnings": warnings}
+
+
+@router.get("/warnings/period")
+def get_warnings_period(
+    start: str = Query(...),
+    end: str = Query(...),
+    db: Session = Depends(get_db),
+):
+    """Batched version of /warnings for a whole range of dates in ONE request —
+    used by the Gantt view, which needs warnings for every visible day.
+    Reference/rule tables (block-time rules, TAT rules, airports, aircraft
+    list) are loaded ONCE and reused across all dates in the range, instead of
+    once per date as happened when the frontend made one /warnings call per
+    visible day. This is the main fix for "Gantt load lại lâu mỗi khi thay đổi
+    chặng bay" — the old approach made DAYS_SHOWN separate HTTP round-trips
+    (each re-querying the same mostly-static reference tables) every time the
+    Gantt refreshed after any sector change."""
+    start_dt = _parse_date(start)
+    end_dt = _parse_date(end)
+    if end_dt < start_dt:
+        raise HTTPException(400, "end date must be >= start date")
+
+    ref = _load_warnings_reference_data(db)
+
+    by_date = {}
+    d = start_dt
+    while d <= end_dt:
+        ds = d.strftime("%Y-%m-%d")
+        by_date[ds] = _compute_warnings_for_date(db, ds, ref)
+        d += timedelta(days=1)
+
+    return {"start": start, "end": end, "by_date": by_date}
 
 
 # ── Import sectors from Excel template + date range / day-of-week pattern ──────
@@ -677,8 +802,10 @@ _IMPORT_PATTERN_HEADER_ALIASES = {
     "flight no.": "flight_no", "flight no": "flight_no", "flight_number": "flight_no",
     "số hiệu": "flight_no", "so hieu": "flight_no",
     "flt": "flight_no",
-    "day": "day", "ngày": "day", "ngay": "day", "day of week": "day", "thứ": "day",
+    "day": "day", "day of week": "day", "thứ": "day",
     "doo": "day",
+    "ngày": "date", "ngay": "date", "date": "date", "ngày bay": "date", "ngay bay": "date",
+    "flight date": "date", "flight_date": "date",
     "type": "service_code", "svc": "service_code", "service_code": "service_code",
     "ac": "ac_type", "aircraft type": "ac_type", "ac_type": "ac_type",
 }
@@ -686,7 +813,7 @@ _IMPORT_PATTERN_HEADER_ALIASES = {
 
 def _map_import_pattern_row(raw_row: dict) -> dict:
     """Normalize a raw Excel row dict (arbitrary header text) into the fixed
-    keys: tail, from, to, dep_utc, arr_utc, flight_no, day, service_code,
+    keys: date, tail, from, to, dep_utc, arr_utc, flight_no, day, service_code,
     ac_type (ac_type is accepted but purely informational — not used)."""
     mapped = {}
     for header, value in raw_row.items():
@@ -696,20 +823,64 @@ def _map_import_pattern_row(raw_row: dict) -> dict:
     return mapped
 
 
+_MONTH_ABBR = {m: i for i, m in enumerate(
+    ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"], start=1)}
+
+
+def _parse_import_date(value) -> Optional[str]:
+    """Parse the "Ngày" cell of the import template into 'YYYY-MM-DD'.
+    Accepts Excel date cells, 'YYYY-MM-DD', 'DD/MM/YYYY', 'DD-MM-YYYY',
+    'DD/MM/YY' and airline style '01DEC26' / '01DEC2026'. Returns None if empty."""
+    import datetime as _d
+    import re as _re
+    if value is None or value == "":
+        return None
+    if isinstance(value, _d.datetime):
+        return value.strftime("%Y-%m-%d")
+    if isinstance(value, _d.date):
+        return value.strftime("%Y-%m-%d")
+    if isinstance(value, (int, float)):
+        # Raw Excel serial date number
+        return (_d.datetime(1899, 12, 30) + _d.timedelta(days=float(value))).strftime("%Y-%m-%d")
+    text = str(value).strip().upper()
+    text = text.split(" ")[0].split("T")[0]
+    m = _re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", text)
+    if m:
+        y, mo, d = map(int, m.groups())
+        return _d.date(y, mo, d).strftime("%Y-%m-%d")
+    m = _re.fullmatch(r"(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})", text)
+    if m:
+        d, mo, y = map(int, m.groups())
+        if y < 100:
+            y += 2000
+        return _d.date(y, mo, d).strftime("%Y-%m-%d")
+    m = _re.fullmatch(r"(\d{1,2})([A-Z]{3})(\d{2,4})", text)
+    if m and m.group(2) in _MONTH_ABBR:
+        d, y = int(m.group(1)), int(m.group(3))
+        if y < 100:
+            y += 2000
+        return _d.date(y, _MONTH_ABBR[m.group(2)], d).strftime("%Y-%m-%d")
+    raise ValueError(f"Ngày không hợp lệ: '{value}' (dùng dd/mm/yyyy, yyyy-mm-dd hoặc 01DEC26)")
+
+
 @router.post("/import-pattern")
 async def import_sectors_pattern(
     request: Request,
     file: UploadFile = File(...),
-    start_date: str = Form(...),
-    end_date: str = Form(...),
+    start_date: Optional[str] = Form(None),
+    end_date: Optional[str] = Form(None),
     db: Session = Depends(get_db),
 ):
-    """Import flight sectors from an Excel template, expanded across every
-    date in [start_date, end_date] whose weekday matches the row's "Day"
-    pattern (e.g. "1357" = Mon/Wed/Fri/Sun)."""
+    """Import flight sectors from an Excel template.
+
+    Each row is placed on the date given in its own "Ngày" column. For
+    backward compatibility, rows WITHOUT a date can still be expanded across
+    [start_date, end_date] using the row's "DOO"/"Day" weekday digits, if
+    those form fields are provided."""
     require_mod_or_admin(request)
 
-    if not start_date or not end_date or end_date < start_date:
+    has_range = bool(start_date and end_date)
+    if has_range and end_date < start_date:
         raise HTTPException(400, "Khoảng ngày không hợp lệ")
 
     content = await file.read()
@@ -731,23 +902,25 @@ async def import_sectors_pattern(
         if a.registration
     }
 
-    # Build the list of dates in range
-    start_dt = datetime.strptime(start_date, "%Y-%m-%d")
-    end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+    # Legacy range expansion (only used for rows without a "Ngày" value)
     all_dates = []
-    d = start_dt
-    while d <= end_dt:
-        all_dates.append(d)
-        d += timedelta(days=1)
+    if has_range:
+        d = datetime.strptime(start_date, "%Y-%m-%d")
+        end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+        while d <= end_dt:
+            all_dates.append(d)
+            d += timedelta(days=1)
 
     created = 0
     skipped = 0
     errors = []
+    min_date, max_date = None, None
 
     for row_num, raw_row in raw_rows:
         try:
             row = _map_import_pattern_row(raw_row)
 
+            date_val   = row.get("date")
             tail_val   = row.get("tail")
             from_val   = row.get("from")
             to_val     = row.get("to")
@@ -756,9 +929,13 @@ async def import_sectors_pattern(
             fn_val     = row.get("flight_no")
             day_val    = row.get("day")
 
+            row_date = _parse_import_date(date_val)
+            if not row_date and not (has_range and day_val not in (None, "")):
+                raise ValueError("Thiếu cột Ngày (ngày bay của chặng)")
+
             missing = [name for name, v in [
-                ("Tail", tail_val), ("From", from_val), ("To", to_val),
-                ("Dep UTC", dep_val), ("Arr UTC", arr_val), ("Day", day_val),
+                ("REG", tail_val), ("DEP", from_val), ("ARR", to_val),
+                ("STD", dep_val), ("STA", arr_val),
             ] if v in (None, "")]
             if missing:
                 raise ValueError(f"Thiếu dữ liệu bắt buộc: {', '.join(missing)}")
@@ -775,49 +952,41 @@ async def import_sectors_pattern(
             if not dep_utc or not arr_utc:
                 raise ValueError("Giờ đi/giờ đến không hợp lệ (định dạng HH:MM)")
 
-            # Parse day-of-week digits (1=Mon...7=Sun), e.g. "1357" -> {1,3,5,7}
-            day_digits = {int(ch) for ch in str(day_val).strip() if ch in "1234567"}
-            if not day_digits:
-                raise ValueError(f"Cột Day không hợp lệ: '{day_val}' (dùng chữ số 1-7, 1=Thứ 2...7=Chủ nhật)")
+            if row_date:
+                target_dates = [row_date]
+            else:
+                # Legacy: expand over the range by weekday digits (1=Mon...7=Sun)
+                day_digits = {int(ch) for ch in str(day_val).strip() if ch in "1234567"}
+                if not day_digits:
+                    raise ValueError(f"Cột DOO không hợp lệ: '{day_val}' (dùng chữ số 1-7)")
+                target_dates = [dt.strftime("%Y-%m-%d") for dt in all_dates if dt.isoweekday() in day_digits]
 
             flight_number = str(fn_val).strip() if fn_val not in (None, "") else None
             # Excel numeric cells may come back as int/float (e.g. 320 or 320.0)
-            # rather than a string — normalize to a plain integer string first
-            # so the digit-only check below works correctly.
             if isinstance(fn_val, float) and fn_val.is_integer():
                 flight_number = str(int(fn_val))
             elif isinstance(fn_val, int):
                 flight_number = str(fn_val)
-            # If Flight No. is entered as just digits (e.g. "320"), prefix it
-            # with "VU-" automatically (→ "VU-320"), since that's the airline's
-            # flight number convention and users often omit it when typing fast.
+            # Digits only (e.g. "320") → auto prefix "VU-" (→ "VU-320")
             if flight_number and flight_number.isdigit():
                 flight_number = f"VU-{flight_number}"
 
-            # Service code (TYPE column: J=Regular, C=Charter, P=Ferry...).
-            # Optional — defaults to "J" if not provided/recognized.
+            # Service code (TYPE column: J=Regular, C=Charter, P=Ferry...), default "J".
             svc_val = row.get("service_code")
             service_code = str(svc_val).upper().strip() if svc_val not in (None, "") else "J"
-            # "AC" (aircraft type) column is accepted but purely informational —
-            # the aircraft's actual type already comes from its Aircraft record
-            # (resolved via Tail/REG above), so it is intentionally not used here.
+            # "AC" column is purely informational (aircraft type comes from REG).
 
-            row_created = 0
-            row_skipped = 0
-            for dt in all_dates:
-                if dt.isoweekday() not in day_digits:
-                    continue
-                flight_date = dt.strftime("%Y-%m-%d")
-
+            for flight_date in target_dates:
                 dup = db.query(FlightSector).filter(
                     FlightSector.aircraft_id == ac_id,
                     FlightSector.flight_date == flight_date,
                     FlightSector.origin == origin,
                     FlightSector.destination == destination,
                     FlightSector.dep_utc == dep_utc,
+                    FlightSector.status == "active",
                 ).first()
                 if dup:
-                    row_skipped += 1
+                    skipped += 1
                     continue
 
                 db.add(FlightSector(
@@ -832,13 +1001,25 @@ async def import_sectors_pattern(
                     sequence=0,
                     service_code=service_code,
                 ))
-                row_created += 1
-
-            created += row_created
-            skipped += row_skipped
+                created += 1
+                min_date = flight_date if (min_date is None or flight_date < min_date) else min_date
+                max_date = flight_date if (max_date is None or flight_date > max_date) else max_date
         except Exception as e:
             errors.append({"row": row_num, "error": str(e)})
 
+    db.commit()
+
+    sess = get_session(request)
+    span = f"{min_date}→{max_date}" if min_date else "(không có ngày)"
+    db.add(AuditLog(
+        timestamp=datetime.utcnow(),
+        username=sess["username"] if sess else "system",
+        action="IMPORT",
+        entity="sector",
+        entity_id=None,
+        detail=(f"Import mẫu '{file.filename}' {span}: tạo {created}, "
+                f"bỏ qua {skipped} trùng, {len(errors)} dòng lỗi")[:500],
+    ))
     db.commit()
 
     return {
@@ -846,4 +1027,66 @@ async def import_sectors_pattern(
         "created": created,
         "skipped": skipped,
         "errors": errors,
+        "first_date": min_date,
+    }
+
+
+# ── Bulk service code (SVC) by flight number + date range ─────────────────────
+def _fn_key(fn: Optional[str]) -> str:
+    """Normalize a flight number for matching: 'VU-123', 'vu123', ' VU 123 ' → 'VU123'."""
+    return "".join(ch for ch in str(fn or "").upper() if ch.isalnum())
+
+
+@router.post("/bulk-service-code")
+def bulk_service_code(request: Request, payload: dict, db: Session = Depends(get_db)):
+    """Set the service code (J=Regular, C=Charter, P=Ferry...) of every active
+    sector with the given flight number in [start_date, end_date].
+    Body: {flight_number, start_date, end_date, service_code, dry_run?}.
+    Flight numbers match ignoring case, spaces and '-' (VU123 == VU-123);
+    a digits-only input (123) is treated as VU123."""
+    require_editor(request)
+    fn = str(payload.get("flight_number") or "").strip()
+    start = str(payload.get("start_date") or "")
+    end = str(payload.get("end_date") or "")
+    svc = str(payload.get("service_code") or "").upper().strip()
+    dry_run = bool(payload.get("dry_run"))
+    if not fn or not start or not end or not svc:
+        raise HTTPException(400, "Cần nhập đủ số hiệu, khoảng ngày và service code")
+    if end < start:
+        raise HTTPException(400, "Khoảng ngày không hợp lệ")
+    key = _fn_key(fn)
+    if key.isdigit():
+        key = "VU" + key
+
+    candidates = db.query(FlightSector).filter(
+        FlightSector.flight_date >= start,
+        FlightSector.flight_date <= end,
+        FlightSector.status == "active",
+        FlightSector.flight_number.isnot(None),
+    ).all()
+    matched = [s for s in candidates if _fn_key(s.flight_number) == key]
+    to_change = [s for s in matched if (s.service_code or "J") != svc]
+
+    if not dry_run and to_change:
+        for s in to_change:
+            s.service_code = svc
+        db.commit()
+        sess = get_session(request)
+        db.add(AuditLog(
+            timestamp=datetime.utcnow(),
+            username=sess["username"] if sess else "system",
+            action="UPDATE",
+            entity="sector",
+            entity_id=None,
+            detail=(f"SVC hàng loạt: số hiệu {fn} {start}→{end}: service_code → {svc} "
+                    f"({len(to_change)} chặng)")[:500],
+        ))
+        db.commit()
+
+    return {
+        "ok": True,
+        "matched": len(matched),
+        "changed": 0 if dry_run else len(to_change),
+        "would_change": len(to_change),
+        "dates": sorted({s.flight_date for s in matched}),
     }
