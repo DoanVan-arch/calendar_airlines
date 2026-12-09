@@ -171,7 +171,7 @@ class ServiceCodeOut(ServiceCodeBase):
 class UserCreate(BaseModel):
     username: str
     password: str
-    role: str = "viewer"  # "admin" | "viewer"
+    role: str = "viewer"  # "admin" | "semi_admin" | "mod" | "viewer"
     display_name: Optional[str] = None
 
 
@@ -180,7 +180,14 @@ class UserOut(BaseModel):
     username: str
     role: str
     display_name: Optional[str] = None
+    can_save: bool = False
+    can_edit_live: bool = False
     model_config = {"from_attributes": True}
+
+
+class UserFlagsUpdate(BaseModel):
+    can_save: Optional[bool] = None
+    can_edit_live: Optional[bool] = None
 
 
 # ── App database (multi-db) ─────────────────────────────────────────────────────

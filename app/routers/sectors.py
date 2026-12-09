@@ -7,9 +7,9 @@ import io
 import openpyxl
 
 from ..database import get_db
-from ..models import FlightSector, BlockTimeRule, TATRule, Aircraft, Airport, AuditLog
+from ..models import FlightSector, BlockTimeRule, TATRule, Aircraft, Airport, AuditLog, AppSetting
 from ..schemas import FlightSectorCreate, FlightSectorUpdate, FlightSectorOut, SwapAircraftPayload, BulkCancelPayload
-from .auth import get_session, require_mod_or_admin, require_editor
+from .auth import get_session, require_editor, require_sector_creator, require_sector_editor
 from .export import _read_sheet_indexed, _norm_time
 
 router = APIRouter()
@@ -48,10 +48,27 @@ def _audit(db: Session, request: Optional[Request], action: str, sector: FlightS
     db.commit()
 
 
+AUTO_PURGE_KEY = "auto_purge_cancelled"
+
+
+def _auto_purge_enabled(db: Session) -> bool:
+    """Per-database switch (default ON): auto-delete cancelled sectors after 24h."""
+    row = db.query(AppSetting).filter(AppSetting.key == AUTO_PURGE_KEY).first()
+    return not (row and str(row.value).strip() in ("0", "false", "off"))
+
+
+def _cancel_note(db: Session) -> str:
+    return ("Chuyển vào dòng HUỶ (tự xoá sau 24h nếu không khôi phục)"
+            if _auto_purge_enabled(db) else "Chuyển vào dòng HUỶ (chế độ tự xoá 24h đang tắt)")
+
+
 def _purge_expired_cancelled(db: Session) -> int:
     """Permanently delete sectors that have been in the "HUỶ" row for more than
-    CANCEL_RETENTION without being restored. Legacy cancelled sectors with no
-    cancelled_at timestamp get one now (their 24h countdown starts now)."""
+    CANCEL_RETENTION without being restored (only when the auto-purge switch is
+    ON for this database). Legacy cancelled sectors with no cancelled_at
+    timestamp get one now (their 24h countdown starts now)."""
+    if not _auto_purge_enabled(db):
+        return 0
     now = datetime.utcnow()
     legacy = db.query(FlightSector).filter(
         FlightSector.status == "cancelled", FlightSector.cancelled_at.is_(None)
@@ -175,7 +192,7 @@ def list_sectors_period(
 
 @router.post("/", response_model=FlightSectorOut, status_code=201)
 def create_sector(request: Request, payload: FlightSectorCreate, db: Session = Depends(get_db)):
-    require_mod_or_admin(request)
+    require_sector_creator(request)
     ac = db.query(Aircraft).filter(Aircraft.id == payload.aircraft_id).first()
     if not ac:
         raise HTTPException(404, "Aircraft not found")
@@ -189,9 +206,42 @@ def create_sector(request: Request, payload: FlightSectorCreate, db: Session = D
     return sector
 
 
+@router.get("/auto-purge")
+def get_auto_purge(db: Session = Depends(get_db)):
+    return {"enabled": _auto_purge_enabled(db)}
+
+
+@router.put("/auto-purge")
+def set_auto_purge(request: Request, payload: dict, db: Session = Depends(get_db)):
+    """Turn the "auto-delete cancelled sectors after 24h" mode ON/OFF for the
+    current database. Turning it ON restarts the 24h countdown of every sector
+    currently in the HUỶ row (so nothing is deleted the moment it is enabled)."""
+    require_editor(request)
+    enabled = bool(payload.get("enabled"))
+    row = db.query(AppSetting).filter(AppSetting.key == AUTO_PURGE_KEY).first()
+    if row is None:
+        row = AppSetting(key=AUTO_PURGE_KEY, value="1" if enabled else "0")
+        db.add(row)
+    else:
+        row.value = "1" if enabled else "0"
+    if enabled:
+        now = datetime.utcnow()
+        for sct in db.query(FlightSector).filter(FlightSector.status == "cancelled").all():
+            sct.cancelled_at = now
+    sess = get_session(request)
+    db.add(AuditLog(
+        timestamp=datetime.utcnow(),
+        username=sess["username"] if sess else "system",
+        action="UPDATE", entity="sector", entity_id=None,
+        detail="Chế độ tự xoá chặng HUỶ sau 24h: " + ("BẬT (đếm lại 24h)" if enabled else "TẮT"),
+    ))
+    db.commit()
+    return {"enabled": enabled}
+
+
 @router.put("/{sector_id}", response_model=FlightSectorOut)
 def update_sector(request: Request, sector_id: int, payload: FlightSectorUpdate, db: Session = Depends(get_db)):
-    require_editor(request)
+    require_sector_editor(request)
     sector = db.query(FlightSector).filter(FlightSector.id == sector_id).first()
     if not sector:
         raise HTTPException(404, "Sector not found")
@@ -227,7 +277,7 @@ def update_sector(request: Request, sector_id: int, payload: FlightSectorUpdate,
 
 @router.delete("/{sector_id}", status_code=204)
 def delete_sector(request: Request, sector_id: int, db: Session = Depends(get_db)):
-    require_editor(request)
+    require_sector_editor(request)
     sector = db.query(FlightSector).filter(FlightSector.id == sector_id).first()
     if not sector:
         raise HTTPException(404, "Sector not found")
@@ -250,7 +300,7 @@ def cancel_sector(request: Request, sector_id: int, db: Session = Depends(get_db
     """Move a sector to the "HUỶ" row (soft-cancel). It is NOT deleted yet: it
     can be restored within 24h, after which it is permanently deleted
     automatically (or the user can delete it right away from the HUỶ row)."""
-    require_editor(request)
+    require_sector_editor(request)
     sector = db.query(FlightSector).filter(FlightSector.id == sector_id).first()
     if not sector:
         raise HTTPException(404, "Sector not found")
@@ -258,13 +308,13 @@ def cancel_sector(request: Request, sector_id: int, db: Session = Depends(get_db
     sector.cancelled_at = datetime.utcnow()
     db.commit()
     db.refresh(sector)
-    _audit(db, request, "CANCEL", sector, "Chuyển vào dòng HUỶ (tự xoá sau 24h nếu không khôi phục)")
+    _audit(db, request, "CANCEL", sector, _cancel_note(db))
     return sector
 
 
 @router.post("/{sector_id}/restore", response_model=FlightSectorOut)
 def restore_sector(request: Request, sector_id: int, db: Session = Depends(get_db)):
-    require_editor(request)
+    require_sector_editor(request)
     sector = db.query(FlightSector).filter(FlightSector.id == sector_id).first()
     if not sector:
         raise HTTPException(404, "Sector not found")
@@ -281,7 +331,7 @@ def restore_sector(request: Request, sector_id: int, db: Session = Depends(get_d
 @router.post("/bulk-cancel")
 def bulk_cancel_sectors(request: Request, payload: BulkCancelPayload, db: Session = Depends(get_db)):
     """Move multiple sectors to the "HUỶ" row at once (soft-cancel)."""
-    require_editor(request)
+    require_sector_editor(request)
     sectors = db.query(FlightSector).filter(FlightSector.id.in_(payload.sector_ids)).all()
     now = datetime.utcnow()
     results = []
@@ -291,14 +341,14 @@ def bulk_cancel_sectors(request: Request, payload: BulkCancelPayload, db: Sessio
         results.append(sector.id)
     db.commit()
     for sector in sectors:
-        _audit(db, request, "CANCEL", sector, "Chuyển vào dòng HUỶ (tự xoá sau 24h nếu không khôi phục)")
+        _audit(db, request, "CANCEL", sector, _cancel_note(db))
     return {"ok": True, "cancelled": results}
 
 
 @router.post("/bulk-restore")
 def bulk_restore_sectors(request: Request, payload: BulkCancelPayload, db: Session = Depends(get_db)):
     """Restore multiple cancelled sectors at once."""
-    require_editor(request)
+    require_sector_editor(request)
     sectors = db.query(FlightSector).filter(FlightSector.id.in_(payload.sector_ids)).all()
     results = []
     for sector in sectors:
@@ -320,7 +370,7 @@ def swap_aircraft_sectors(request: Request, payload: SwapAircraftPayload, db: Se
     If payload.start_date and end_date are provided, swap date range.
     Otherwise all dates are swapped.
     """
-    require_editor(request)
+    require_sector_editor(request)
     ac_a = db.query(Aircraft).filter(Aircraft.id == payload.aircraft_a_id).first()
     ac_b = db.query(Aircraft).filter(Aircraft.id == payload.aircraft_b_id).first()
     if not ac_a or not ac_b:
@@ -387,7 +437,7 @@ def swap_aircraft_sectors(request: Request, payload: SwapAircraftPayload, db: Se
 @router.post("/clear-colors/aircraft/{ac_id}", status_code=200)
 def clear_sector_colors(request: Request, ac_id: int, db: Session = Depends(get_db)):
     """Set color=NULL on all sectors of the given aircraft so they inherit ac color dynamically."""
-    require_editor(request)
+    require_sector_editor(request)
     db.query(FlightSector).filter(FlightSector.aircraft_id == ac_id).update({"color": None})
     db.commit()
     return {"ok": True}
@@ -877,7 +927,7 @@ async def import_sectors_pattern(
     backward compatibility, rows WITHOUT a date can still be expanded across
     [start_date, end_date] using the row's "DOO"/"Day" weekday digits, if
     those form fields are provided."""
-    require_mod_or_admin(request)
+    require_sector_creator(request)
 
     has_range = bool(start_date and end_date)
     if has_range and end_date < start_date:
@@ -1044,7 +1094,7 @@ def bulk_service_code(request: Request, payload: dict, db: Session = Depends(get
     Body: {flight_number, start_date, end_date, service_code, dry_run?}.
     Flight numbers match ignoring case, spaces and '-' (VU123 == VU-123);
     a digits-only input (123) is treated as VU123."""
-    require_editor(request)
+    require_sector_editor(request)
     fn = str(payload.get("flight_number") or "").strip()
     start = str(payload.get("start_date") or "")
     end = str(payload.get("end_date") or "")

@@ -5,7 +5,7 @@ from typing import List
 from ..database import get_db
 from ..models import Aircraft, FlightSector, Registration
 from ..schemas import AircraftCreate, AircraftUpdate, AircraftOut
-from .auth import require_editor
+from .auth import require_editor, require_sector_editor
 
 router = APIRouter()
 
@@ -92,7 +92,7 @@ def update_aircraft(request: Request, aircraft_id: int, payload: AircraftUpdate,
 
 @router.delete("/{aircraft_id}", status_code=204)
 def delete_aircraft(request: Request, aircraft_id: int, db: Session = Depends(get_db)):
-    require_editor(request)
+    require_sector_editor(request)
     ac = db.query(Aircraft).filter(Aircraft.id == aircraft_id).first()
     if not ac:
         raise HTTPException(404, "Aircraft not found")
@@ -106,7 +106,7 @@ def delete_aircraft(request: Request, aircraft_id: int, db: Session = Depends(ge
 def delete_all_aircraft(request: Request, db: Session = Depends(get_db)):
     """Delete EVERY aircraft together with all their flight sectors and
     maintenance blocks. Irreversible — the UI asks for explicit confirmation."""
-    require_editor(request)
+    require_sector_editor(request)
     from ..models import MaintenanceBlock, AuditLog
     from datetime import datetime
     from .auth import get_session

@@ -18,8 +18,11 @@ const state = {
   currentSeason: null,          // currently active Season or null
   lastExportData : null,
   lastReportData : null,
-  userRole    : "viewer",       // "admin" | "mod" | "viewer" — loaded from /api/auth/me
+  userRole    : "viewer",       // "admin" | "semi_admin" | "mod" | "viewer" — loaded from /api/auth/me
   isMasterDb  : true,           // true if currently selected DB is the default/master one
+  canSave     : false,          // viewer: admin granted "Lưu lịch" (demo DBs only)
+  canEditLive : false,          // semi_admin: admin granted sector edits on the LIVE DB
+  autoPurge   : true,           // per-DB: cancelled sectors auto-deleted after 24h
   username    : "",
   clipboard   : null,           // { type:'sectors'|'line', sectors:[...], sourceAcId, sourceDate }
   routeColors : {},             // keyed by "ORIG-DEST" → color string
@@ -236,11 +239,12 @@ function downloadExcel(data, filename) {
         [`Cất (${extraTzLabel})`]: extraTzDep(r),
         [`Hạ (${extraTzLabel})`]:  extraTzArr(r),
         "Block":            minToHHMM(r.block_time_minutes),
-        "Distance (km)":    r.distance_km || "",
+        
         "Ngày bay":         r.date_range || r.flight_date || "",
         "Day":              r.day_of_week || "",
         "Số CB":            r.flight_count || 1,
         "Ghế":              r.total_seats || r.seats || 0,
+        "Distance (km)":    r.distance_km || "",
       });
     }
   } else if (data.mode === "daily") {
@@ -258,12 +262,13 @@ function downloadExcel(data, filename) {
         [`Cất (${extraTzLabel})`]: extraTzDep(r),
         [`Hạ (${extraTzLabel})`]:  extraTzArr(r),
         "Block":            minToHHMM(r.block_time_minutes),
-        "Distance (km)":    r.distance_km || "",
+       
         "Ngày bay":         r.date_range || r.flight_date || "",
         "Day":              r.day_of_week || "",
         "Số CB":            r.flight_count || 1,
         "Ghế":              r.total_seats || 0,
         "Route Pair":       routePairLabels.get(r.id) || "",
+        "Distance (km)":    r.distance_km || "",
       };
       if (rosterRows) {
         const rd = rosterRows[i];
@@ -292,11 +297,12 @@ function downloadExcel(data, filename) {
         [`Cất (${extraTzLabel})`]: extraTzDep(r),
         [`Hạ (${extraTzLabel})`]:  extraTzArr(r),
         "Block":            minToHHMM(r.block_time_minutes),
-        "Distance (km)":    r.distance_km || "",
+       
         "Ngày bay":         r.date_range || r.flight_date || "",
         "Day":              r.day_of_week || "",
         "Số CB":            r.flight_count || 1,
         "Ghế":              r.total_seats || 0,
+        "Distance (km)":    r.distance_km || "",
       });
     }
   }
@@ -452,6 +458,46 @@ async function init() {
   }
 }
 
+// ─── Auto-delete (24h) switch for cancelled sectors (per database) ───────────
+function _renderAutoPurgeBtn() {
+  const el = doc("autoPurgeState");
+  if (el) {
+    el.textContent = state.autoPurge ? "BẬT" : "TẮT";
+    el.style.color = state.autoPurge ? "#22c55e" : "#ef4444";
+  }
+  AUTO_PURGE_ON = !!state.autoPurge;
+}
+
+async function loadAutoPurge() {
+  try {
+    const r = await fetch("/api/sectors/auto-purge").then(x => x.json());
+    state.autoPurge = r.enabled !== false;
+  } catch { state.autoPurge = true; }
+  _renderAutoPurgeBtn();
+}
+
+async function toggleAutoPurge() {
+  if (!requireSectorEdit()) return;
+  const want = !state.autoPurge;
+  const msg = want
+    ? "BẬT chế độ tự xoá: chặng ở dòng HUỶ sẽ bị xoá vĩnh viễn sau 24h (đếm lại 24h từ bây giờ cho các chặng đang ở dòng HUỶ). Tiếp tục?"
+    : "TẮT chế độ tự xoá: chặng ở dòng HUỶ sẽ được giữ lại cho đến khi bạn tự xoá. Tiếp tục?";
+  if (!confirm(msg)) return;
+  try {
+    const res = await fetch("/api/sectors/auto-purge", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: want }),
+    });
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || "Lỗi"); }
+    state.autoPurge = want;
+    _renderAutoPurgeBtn();
+    showToast(want ? "Đã BẬT tự xoá chặng HUỶ sau 24h" : "Đã TẮT tự xoá chặng HUỶ", "success");
+    await refreshView();
+  } catch (e) {
+    alert("Lỗi: " + e.message);
+  }
+}
+
 // ─── Data loading ─────────────────────────────────────────────────────────────
 async function loadCurrentUser() {
   try {
@@ -460,7 +506,10 @@ async function loadCurrentUser() {
     state.username = me.username || "";
     state.currentDbFilename = me.db_filename || "";
     state.isMasterDb = me.is_master_db !== false; // default true (safe/restrictive) if missing
+    state.canSave = !!me.can_save;
+    state.canEditLive = !!me.can_edit_live;
     applyRoleUI();
+    await loadAutoPurge();
   } catch {}
 }
 
@@ -512,22 +561,47 @@ async function switchDatabase(databaseId) {
 // seasons/notes/imports). Admin always. Mod only when NOT on the master/default
 // database. Used both by applyRoleUI() (for element visibility) and by inline
 // action gates (context menu clicks, delete buttons, etc.) throughout the app.
+function isAdminLike() {
+  return state.userRole === "admin" || state.userRole === "semi_admin";
+}
+
 function isEditorRole() {
-  const isAdmin = state.userRole === "admin";
   const isMod = state.userRole === "mod";
-  return isAdmin || (isMod && !state.isMasterDb);
+  return isAdminLike() || (isMod && !state.isMasterDb);
+}
+
+// Can this user add / edit / delete / move flight sectors in the CURRENT database?
+//  - admin: always. mod: only on demo DBs (on LIVE mod may only create/paste).
+//  - semi_admin: demo DBs always; on LIVE only if an admin ticked the grant.
+function canEditSectorsHere() {
+  if (state.userRole === "admin") return true;
+  if (state.userRole === "semi_admin") return !state.isMasterDb || state.canEditLive;
+  if (state.userRole === "mod") return !state.isMasterDb;
+  return false;
 }
 
 // "canCreateSector" = mod can always create sectors (covers copy/paste of
-// chặng bay), even on the master database.
+// chặng bay), even on the master database. semi_admin follows canEditSectorsHere().
 function canCreateSectorRole() {
-  return state.userRole === "admin" || state.userRole === "mod";
+  if (state.userRole === "admin" || state.userRole === "mod") return true;
+  if (state.userRole === "semi_admin") return canEditSectorsHere();
+  return false;
+}
+
+/** Friendly guard for UI actions that change existing sectors */
+function requireSectorEdit() {
+  if (canEditSectorsHere()) return true;
+  showToast(state.userRole === "semi_admin"
+    ? "Semi admin không được sửa chặng bay ở DB LIVE (cần admin cấp quyền)"
+    : "Bạn không có quyền sửa chặng bay ở database này", "warn");
+  return false;
 }
 
 function applyRoleUI() {
-  const isAdmin = state.userRole === "admin";
+  const isAdmin = isAdminLike();
   const isEditor = isEditorRole();
   const canCreateSector = canCreateSectorRole();
+  const canEditSectors = canEditSectorsHere();
 
   // Show/hide all .admin-only elements (rules CRUD, aircraft/season/maintenance
   // add buttons, user & database management, etc.)
@@ -535,23 +609,38 @@ function applyRoleUI() {
     el.style.display = isEditor ? "" : "none";
   });
 
-  // Users & Database management stay strictly admin-only, regardless of the
-  // selected database or mod's editor status on demo DBs.
+  // Users & Database management stay admin-level only (admin + semi admin),
+  // regardless of the selected database or mod's editor status on demo DBs.
   document.querySelectorAll('[data-tab="tabUsers"], [data-tab="tabDatabases"]').forEach(el => {
     el.style.display = isAdmin ? "" : "none";
   });
 
   // Show/hide toolbar buttons that require write access.
-  // btnAddAircraft: full editor only (blocked for mod on master).
-  // btnAddSector: mod can always create sectors (copy/paste), so keep visible.
   const el1 = doc("btnAddAircraft");
   if (el1) el1.style.display = isEditor ? "" : "none";
   const el1b = doc("btnDeleteAllAircraft");
-  if (el1b) el1b.style.display = isEditor ? "" : "none";
+  if (el1b) el1b.style.display = (isEditor && canEditSectors) ? "" : "none";   // deletes sectors too
+  // "Lưu lịch": admin/semi admin/mod anywhere; viewer only on demo DBs AND only if admin ticked it.
+  const canSave = isAdmin || state.userRole === "mod" ||
+                  (state.userRole === "viewer" && !state.isMasterDb && state.canSave);
+  const elSave = doc("btnSaveFile");
+  if (elSave) elSave.style.display = canSave ? "" : "none";
+  // "Lưu toàn bộ" (all databases): admin / semi admin.
+  const elSaveAll = doc("btnSaveAll");
+  if (elSaveAll) elSaveAll.style.display = isAdmin ? "" : "none";
+  const elCmp = doc("btnCompare");
+  if (elCmp) elCmp.style.display = canSave ? "" : "none";
   const el2 = doc("btnAddSector");
   if (el2) el2.style.display = canCreateSector ? "" : "none";
+  const el2b = doc("btnAddChain");
+  if (el2b) el2b.style.display = canCreateSector ? "" : "none";
+  const el2c = doc("btnImportPattern");
+  if (el2c) el2c.style.display = canCreateSector ? "" : "none";
   const el3 = doc("btnClearSchedule");
-  if (el3) el3.style.display = isEditor ? "" : "none";
+  if (el3) el3.style.display = (isEditor && canEditSectors) ? "" : "none";
+  // Auto-delete (24h) switch for the HUỶ row: editors only
+  const elAp = doc("btnAutoPurge");
+  if (elAp) elAp.style.display = (isEditor && canEditSectors) ? "" : "none";
 }
 
 async function loadReferenceData() {
@@ -771,7 +860,7 @@ function _showHelpSection(key) {
 
 function openHelpModal() {
   const role = state.userRole || "viewer";
-  const roleName = { admin: "Admin (Quản trị)", mod: "Mod (Điều phối)", viewer: "Viewer (Xem)" }[role] || role;
+  const roleName = { admin: "Admin (Quản trị)", semi_admin: "Semi Admin", mod: "Mod (Điều phối)", viewer: "Viewer (Xem)" }[role] || role;
   const dbNote = role === "mod"
     ? (state.isMasterDb ? " — đang ở DB chính: chỉ được thêm/paste chặng." : " — đang ở DB demo: có quyền chỉnh sửa nội dung.")
     : "";
@@ -783,7 +872,22 @@ function openHelpModal() {
 // ─── Audit log modal ──────────────────────────────────────────────────────────
 async function openAuditModal() {
   doc("auditModalOverlay").classList.remove("hidden");
+  // History always belongs to the database currently selected in the header
+  const cur = (state.databases || []).find(d => d.filename === state.currentDbFilename);
+  doc("auditDbName").textContent = cur ? cur.name : (state.currentDbFilename || "");
+  await _loadAuditUsers();
   await renderAuditLog();
+}
+
+/** Fill the user combobox from the user database (+ names found in this DB's history) */
+async function _loadAuditUsers() {
+  const sel = doc("auditFilterUser");
+  const keep = sel.value;
+  let names = [];
+  try { names = await fetch("/api/audit/users").then(r => r.json()); } catch {}
+  sel.innerHTML = `<option value="">-- Tất cả người dùng --</option>` +
+    names.map(n => `<option value="${_escHtml(n)}">${_escHtml(n)}</option>`).join("");
+  if (keep && names.includes(keep)) sel.value = keep;
 }
 
 const AUDIT_ACTION_LABELS = {
@@ -795,6 +899,7 @@ const AUDIT_ACTION_LABELS = {
   PURGE:   { label: "Tự xoá (24h)",     cls: "audit-act-delete" },
   IMPORT:  { label: "Import mẫu",       cls: "audit-act-create" },
   SWAP:    { label: "Đổi line tàu",     cls: "audit-act-update" },
+  OPTIMIZE:{ label: "Tối ưu bảo trì",   cls: "audit-act-update" },
 };
 const AUDIT_ENTITY_LABELS = { sector: "Chặng bay", aircraft: "Tàu bay", maintenance: "Bảo dưỡng" };
 
@@ -1725,6 +1830,7 @@ function updateTimeHints() {
 
 async function saveSector() {
   const id       = doc("sectorId").value;
+  if (id ? !requireSectorEdit() : !canCreateSectorRole()) { if (!id) showToast("Bạn không có quyền thêm chặng bay ở database này", "warn"); return; }
   const acId     = parseInt(doc("sectorAircraftId").value, 10);
   const date     = doc("sectorDate").value;
   const origin   = doc("sectorOrigin").value.toUpperCase().trim();
@@ -2313,6 +2419,7 @@ async function handleAircraftReorder(orderedAcIds) {
 
 // ─── Row drop (move ALL sectors from one aircraft to another) ────────────────
 async function handleRowDrop(fromAcId, toAcId) {
+  if (!requireSectorEdit()) return;
   const fromAc = state.aircraft.find(a => a.id === fromAcId);
   const toAc   = state.aircraft.find(a => a.id === toAcId);
   const nameA  = fromAc ? fromAc.registration : fromAcId;
@@ -2338,6 +2445,7 @@ async function handleRowDrop(fromAcId, toAcId) {
 
 // ─── Drag-and-drop (cross-row: change aircraft) ───────────────────────────────
 async function handleSectorDrop(sectorIds, fromAcId, toAcId) {
+  if (!requireSectorEdit()) return;
   // sectorIds is now always an array (from multi-select support)
   const ids = Array.isArray(sectorIds) ? sectorIds : [sectorIds];
   const moved = [];
@@ -2380,6 +2488,7 @@ async function handleSectorDrop(sectorIds, fromAcId, toAcId) {
 
 // ─── Time drag (same-row: change departure/arrival time) ─────────────────────
 async function handleSectorTimeChange(sectorIdOrIds, newDepUtc, newArrUtc, deltaMin, newFlightDate) {
+  if (!requireSectorEdit()) return;
   // Multi-select time shift: sectorIdOrIds is an array, deltaMin is provided
   if (Array.isArray(sectorIdOrIds)) {
     const ids = sectorIdOrIds;
@@ -2465,6 +2574,7 @@ async function handleSectorTimeChange(sectorIdOrIds, newDepUtc, newArrUtc, delta
 async function openRulesModal() {
   doc("rulesModalOverlay").classList.remove("hidden");
   applyRoleUI();
+  optRefreshAircraft();
   await loadMassTAT();
   await Promise.all([
     renderTATTable(),
@@ -2474,7 +2584,7 @@ async function openRulesModal() {
     renderRosterTable(),
     renderServiceCodeTable(),
   ]);
-  if (state.userRole === "admin") {
+  if (isAdminLike()) {
     await Promise.all([renderUserTable(), renderDatabaseTable()]);
   }
   if (isEditorRole()) {
@@ -2594,7 +2704,9 @@ async function renderBTTable() {
       <td class="action-cell admin-only" style="display:${isAdmin ? "" : "none"}">
         <button class="btn btn-secondary btn-sm" onclick="editBT(${r.id},'${r.origin}','${r.destination}',${r.block_time_minutes},'${(r.ats || "").replace(/'/g, "\\'")}',${r.distance_km ?? 'null'})">Sửa</button>
         <button class="btn btn-danger btn-sm" onclick="deleteBT(${r.id})">Xoá</button>
-      </td>`;
+      </td>
+      
+      `;
     tbody.appendChild(tr);
   }
 }
@@ -2887,26 +2999,54 @@ async function renderUserTable() {
     const users = await fetch("/api/auth/users").then(r => r.json());
     const tbody = doc("userTableBody");
     tbody.innerHTML = "";
+    const isTrueAdmin = state.userRole === "admin";   // only a full admin can tick the checkboxes
     for (const u of users) {
-      const roleLabel = 
-      u.role === "admin"
-        ? '<span class="tag-domestic">Admin</span>'
-        : u.role === "mod"
-        ? '<span class="tag-mod">Mod</span>' // Bạn có thể đổi class css tương ứng
+      const roleLabel =
+        u.role === "admin" ? '<span class="tag-domestic">Admin</span>'
+        : u.role === "semi_admin" ? '<span class="tag-domestic" style="opacity:.8">Semi Admin</span>'
+        : u.role === "mod" ? '<span class="tag-mod">Mod</span>'
         : '<span class="tag-intl">Viewer</span>';
       const isSelf = u.username === state.username;
+      // Extra-permission checkbox (one per role that has one)
+      let extra = '<span class="tag-unknown">—</span>';
+      const dis = isTrueAdmin ? "" : "disabled";
+      if (u.role === "viewer") {
+        extra = `<label class="checkbox-label" title="Cho phép viewer này dùng nút Lưu lịch ở các database demo (không áp dụng cho DB LIVE)">
+          <input type="checkbox" ${u.can_save ? "checked" : ""} ${dis} onchange="toggleUserFlag(${u.id}, 'can_save', this)" /> Được lưu lịch (DB demo)</label>`;
+      } else if (u.role === "semi_admin") {
+        extra = `<label class="checkbox-label" title="Cho phép semi admin này thêm/sửa/xoá/thay đổi chặng bay ở database LIVE">
+          <input type="checkbox" ${u.can_edit_live ? "checked" : ""} ${dis} onchange="toggleUserFlag(${u.id}, 'can_edit_live', this)" /> Được sửa chặng ở DB LIVE</label>`;
+      }
+      const canManage = isTrueAdmin || (u.role !== "admin" && u.role !== "semi_admin");
       const tr = document.createElement("tr");
       tr.innerHTML = `
-        <td>${u.username}${isSelf ? ' <span class="tag-unknown">(bạn)</span>' : ""}</td>
-        <td>${u.display_name || ""}</td>
+        <td>${_escHtml(u.username)}${isSelf ? ' <span class="tag-unknown">(bạn)</span>' : ""}</td>
+        <td>${_escHtml(u.display_name || "")}</td>
         <td>${roleLabel}</td>
+        <td>${extra}</td>
         <td class="action-cell">
-          <button class="btn btn-secondary btn-sm" onclick="editUser(${u.id},'${u.username}','${u.display_name || ""}','${u.role}')">Sửa</button>
-          ${!isSelf ? `<button class="btn btn-danger btn-sm" onclick="deleteUser(${u.id})">Xoá</button>` : ""}
+          ${canManage ? `<button class="btn btn-secondary btn-sm" onclick="editUser(${u.id},'${u.username.replace(/'/g, "\\'")}','${(u.display_name || "").replace(/'/g, "\\'")}','${u.role}')">Sửa</button>` : ""}
+          ${!isSelf && canManage ? `<button class="btn btn-danger btn-sm" onclick="deleteUser(${u.id})">Xoá</button>` : ""}
         </td>`;
       tbody.appendChild(tr);
     }
   } catch {}
+}
+
+/** Tick / untick a per-user permission checkbox (admin only) */
+async function toggleUserFlag(id, flag, el) {
+  const want = el.checked;
+  try {
+    const res = await fetch(`/api/auth/users/${id}/flags`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ [flag]: want }),
+    });
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || "Lỗi"); }
+    showToast(want ? "Đã cấp quyền" : "Đã thu hồi quyền", "success");
+  } catch (err) {
+    el.checked = !want;
+    alert("Lỗi: " + err.message);
+  }
 }
 
 function editUser(id, username, displayName, role) {
@@ -3060,6 +3200,231 @@ async function clearDatabasePassword(id) {
 }
 
 // ─── Service Code management ──────────────────────────────────────────────────
+// ─── Optimized: move flights out of a maintenance window ─────────────────────
+let _optLast = null;   // last result {moved, unresolved, errors} (for the warning modal / Excel)
+
+/** "2h30" | "7h" | "02:30" | "7" | "0230" → "HH:MM" (or null) */
+function parseHM(v) {
+  const t = String(v || "").trim().toLowerCase().replace(/\s+/g, "");
+  let m = t.match(/^(\d{1,2})(?:[h:.](\d{1,2})?)?$/);
+  if (!m) { m = t.match(/^(\d{1,2})(\d{2})$/); }
+  if (!m) return null;
+  const h = parseInt(m[1], 10), mi = m[2] ? parseInt(m[2], 10) : 0;
+  if (h > 23 || mi > 59) return null;
+  return `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}`;
+}
+
+function optAddRow(pre) {
+  const tbody = doc("optTableBody");
+  const tr = document.createElement("tr");
+  const opts = state.aircraft.map(a => `<option value="${_escHtml(a.registration)}">${_escHtml(a.registration)}</option>`).join("");
+  tr.innerHTML = `
+    <td><select class="opt-reg" style="min-width:130px;">${opts}</select></td>
+    <td><input type="text" class="opt-from" placeholder="2h30" style="width:90px;" /></td>
+    <td><input type="text" class="opt-to" placeholder="7h" style="width:90px;" /></td>
+    <td><input type="date" class="opt-date" /></td>
+    <td><button class="btn btn-danger btn-sm" title="Xoá dòng"><i class="fas fa-trash"></i></button></td>`;
+  tr.querySelector("button").addEventListener("click", () => tr.remove());
+  tbody.appendChild(tr);
+  tr.querySelector(".opt-date").value = (pre && pre.date) || state.currentDate;
+  if (pre && pre.reg) tr.querySelector(".opt-reg").value = pre.reg;
+  if (pre && pre.from) tr.querySelector(".opt-from").value = pre.from;
+  if (pre && pre.to) tr.querySelector(".opt-to").value = pre.to;
+}
+
+function optRefreshAircraft() {
+  const opts = state.aircraft.map(a => `<option value="${_escHtml(a.registration)}">${_escHtml(a.registration)}</option>`).join("");
+  document.querySelectorAll("#optTableBody .opt-reg").forEach(sel => { const v = sel.value; sel.innerHTML = opts; if (v) sel.value = v; });
+  if (doc("optTableBody") && !doc("optTableBody").children.length) optAddRow();
+}
+
+async function applyOptimize() {
+  if (!requireSectorEdit()) return;
+  const items = [];
+  for (const tr of document.querySelectorAll("#optTableBody tr")) {
+    const reg = tr.querySelector(".opt-reg").value;
+    const st = parseHM(tr.querySelector(".opt-from").value);
+    const en = parseHM(tr.querySelector(".opt-to").value);
+    const date = tr.querySelector(".opt-date").value;
+    if (!reg || !st || !en || !date) { alert("Mỗi dòng cần: tàu bay, giờ bắt đầu, giờ kết thúc (VD 2h30, 7h) và ngày."); return; }
+    items.push({ registration: reg, start_time: st, end_time: en, date });
+  }
+  if (items.length === 0) { alert("Chưa có dòng bảo trì nào."); return; }
+  if (!confirm(`Áp dụng Optimized cho ${items.length} dòng bảo trì?\nCác chặng bay trong khung giờ bảo trì sẽ được chuyển sang tàu bay phù hợp.`)) return;
+
+  const btn = doc("btnOptApply");
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/tools/optimize-maintenance", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items }),
+    });
+    const r = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(r.detail || `HTTP ${res.status}`);
+    _optLast = r;
+
+    const moved = r.moved || [];
+    if (moved.length > 0) {
+      history.push({
+        label: `Optimized: chuyển ${moved.length} chặng sang tàu khác`,
+        undo: async () => { for (const m of moved) await API.updateSector(m.sector_id, { aircraft_id: m.from_aircraft_id }).catch(() => {}); await refreshGantt(); },
+        redo: async () => { for (const m of moved) await API.updateSector(m.sector_id, { aircraft_id: m.to_aircraft_id }).catch(() => {}); await refreshGantt(); },
+      });
+    }
+    doc("optResult").textContent = `Đã chuyển ${moved.length} chặng; ${(r.unresolved || []).length} nhóm chặng không có tàu phù hợp.`;
+    closeModal("rulesModalOverlay");
+    await refreshView();
+    _updateOptWarnBadge();
+    if ((r.unresolved || []).length > 0 || (r.errors || []).length > 0 || moved.length > 0) showOptWarnModal();
+    showToast(`Optimized: đã chuyển ${moved.length} chặng` + ((r.unresolved || []).length ? `, ${(r.unresolved || []).length} nhóm chưa chuyển được` : ""),
+              (r.unresolved || []).length ? "warn" : "success");
+  } catch (e) {
+    alert("Lỗi Optimized: " + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function _updateOptWarnBadge() {
+  const n = _optLast ? (_optLast.unresolved || []).length : 0;
+  const b = doc("btnOptWarn");
+  if (!b) return;
+  b.style.display = n > 0 ? "" : "none";
+  doc("optWarnCount").textContent = n;
+}
+
+function showOptWarnModal() {
+  if (!_optLast) return;
+  const un = _optLast.unresolved || [], mv = _optLast.moved || [], er = _optLast.errors || [];
+  doc("optWarnSummary").innerHTML =
+    `Đã chuyển <b>${mv.length}</b> chặng · <b style="color:#f59e0b">${un.length}</b> nhóm chặng <b>chưa chuyển được</b> (giữ nguyên)` +
+    (er.length ? ` · <span style="color:#ef4444">${er.length} dòng nhập lỗi</span>` : "");
+  const rows = un.map(u => `<tr>
+      <td>${_escHtml(u.registration)}</td>
+      <td style="white-space:nowrap">${_escHtml(u.window)}</td>
+      <td>${u.sectors.map(s => `${_escHtml(s.flight_number || "—")} ${_escHtml(s.origin)}→${_escHtml(s.destination)} ${s.dep_utc}–${s.arr_utc}`).join("<br>")}</td>
+      <td style="white-space:normal">${_escHtml(u.reason)}</td></tr>`).join("") +
+    er.map(e => `<tr><td colspan="4" style="color:#ef4444">Dòng ${e.row}: ${_escHtml(e.error)}</td></tr>`).join("");
+  doc("optWarnBody").innerHTML = rows || `<tr><td colspan="4" style="text-align:center;color:var(--text-muted)">Tất cả chặng đã được chuyển thành công.</td></tr>`;
+  const box = doc("optMovedBox");
+  box.classList.toggle("hidden", mv.length === 0);
+  doc("optMovedList").innerHTML = mv.map(m =>
+    `${_escHtml(m.flight_date)} ${_escHtml(m.flight_number || "—")} ${_escHtml(m.origin)}→${_escHtml(m.destination)} ${m.dep_utc}–${m.arr_utc}: <b>${_escHtml(m.from_registration)}</b> → <b>${_escHtml(m.to_registration)}</b>`).join("<br>");
+  doc("optWarnModalOverlay").classList.remove("hidden");
+}
+
+function downloadOptWarnExcel() {
+  if (!_optLast) return;
+  const un = (_optLast.unresolved || []).map(u => ({
+    "Tàu bảo trì": u.registration, "Khung bảo trì (UTC)": u.window,
+    "Chặng bay chưa chuyển được": u.sectors.map(s => `${s.flight_number || "—"} ${s.origin}-${s.destination} ${s.dep_utc}-${s.arr_utc}`).join(" | "),
+    "Lý do": u.reason,
+  }));
+  const mv = (_optLast.moved || []).map(m => ({
+    "Ngày": m.flight_date, "Số hiệu": m.flight_number || "", "Chặng": `${m.origin}-${m.destination}`,
+    "Giờ đi (UTC)": m.dep_utc, "Giờ đến (UTC)": m.arr_utc, "Từ tàu": m.from_registration, "Sang tàu": m.to_registration, "Khung bảo trì": m.window,
+  }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(un.length ? un : [{ "Thông báo": "Không có chặng nào chưa chuyển được" }]), "Chưa chuyển được");
+  if (mv.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(mv), "Đã chuyển");
+  XLSX.writeFile(wb, `Optimized_${getCurrentFormattedDate()}.xlsx`);
+}
+
+// ─── Compare current schedule with a saved file ──────────────────────────────
+let _cmp = null;        // last comparison result
+let _cmpTab = "added";
+
+function openCompareModal() {
+  doc("compareFileInput").value = "";
+  doc("compareFrom").value = "";
+  doc("compareTo").value = "";
+  doc("compareSummary").textContent = "";
+  doc("compareResult").innerHTML = "";
+  doc("compareTabs").classList.add("hidden");
+  doc("btnCompareExcel").classList.add("hidden");
+  _cmp = null;
+  doc("compareModalOverlay").classList.remove("hidden");
+}
+
+async function runCompare() {
+  const file = doc("compareFileInput").files[0];
+  if (!file) { alert("Chọn file lịch đã lưu cũ trước"); return; }
+  const fd = new FormData();
+  fd.append("file", file);
+  if (doc("compareFrom").value) fd.append("start_date", doc("compareFrom").value);
+  if (doc("compareTo").value) fd.append("end_date", doc("compareTo").value);
+  const btn = doc("btnRunCompare");
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/tools/compare", { method: "POST", body: fd });
+    const r = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(r.detail || `HTTP ${res.status}`);
+    _cmp = r;
+    const s = r.summary;
+    doc("compareSummary").innerHTML =
+      `File cũ: <b>${s.old_total}</b> chặng · Hiện tại: <b>${s.current_total}</b> chặng · Giống nhau: <b>${s.unchanged}</b> — ` +
+      `<span style="color:#22c55e">Không có trong file cũ: <b>${s.added}</b></span> · ` +
+      `<span style="color:#ef4444">Bị mất: <b>${s.missing}</b></span> · ` +
+      `<span style="color:#f59e0b">Bị chỉnh sửa: <b>${s.modified}</b></span>`;
+    doc("compareTabs").classList.remove("hidden");
+    doc("btnCompareExcel").classList.remove("hidden");
+    _renderCompareTab(s.added ? "added" : s.missing ? "missing" : s.modified ? "modified" : "added");
+  } catch (e) {
+    alert("Lỗi so sánh: " + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function _renderCompareTab(tab) {
+  _cmpTab = tab;
+  document.querySelectorAll("#compareTabs .help-tab").forEach(b => b.classList.toggle("active", b.dataset.cmp === tab));
+  if (!_cmp) return;
+  const LIMIT = 500;
+  const rows = _cmp[tab] || [];
+  if (rows.length === 0) { doc("compareResult").innerHTML = `<div class="hint-text" style="padding:10px;">Không có chặng nào.</div>`; return; }
+  let head, body;
+  if (tab === "modified") {
+    head = "<th>Ngày</th><th>Tàu</th><th>Số hiệu</th><th>Chặng</th><th>Thay đổi (cũ → mới)</th>";
+    body = rows.slice(0, LIMIT).map(m => `<tr><td>${m.new.flight_date}</td><td>${_escHtml(m.new.registration)}</td><td>${_escHtml(m.new.flight_number)}</td>
+      <td>${_escHtml(m.new.origin)}→${_escHtml(m.new.destination)}</td><td style="white-space:normal">${m.changes.map(_escHtml).join("<br>")}</td></tr>`).join("");
+  } else {
+    head = "<th>Ngày</th><th>Tàu</th><th>Số hiệu</th><th>Chặng</th><th>Giờ đi</th><th>Giờ đến</th><th>SVC</th><th>Trạng thái</th>";
+    body = rows.slice(0, LIMIT).map(r => `<tr><td>${r.flight_date}</td><td>${_escHtml(r.registration)}</td><td>${_escHtml(r.flight_number)}</td>
+      <td>${_escHtml(r.origin)}→${_escHtml(r.destination)}</td><td>${r.dep_utc}</td><td>${r.arr_utc}</td><td>${_escHtml(r.service_code)}</td><td>${_escHtml(r.status)}</td></tr>`).join("");
+  }
+  doc("compareResult").innerHTML = `<table class="data-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>` +
+    (rows.length > LIMIT ? `<div class="hint-text" style="padding:6px;">Hiển thị ${LIMIT}/${rows.length} dòng — tải Excel để xem đầy đủ.</div>` : "");
+}
+
+function downloadCompareExcel() {
+  if (!_cmp) return;
+  const s = _cmp.summary;
+  const flat = r => ({ "Ngày": r.flight_date, "Tàu": r.registration, "Số hiệu": r.flight_number, "Điểm đi": r.origin, "Điểm đến": r.destination,
+                       "Giờ đi (UTC)": r.dep_utc, "Giờ đến (UTC)": r.arr_utc, "SVC": r.service_code, "Trạng thái": r.status });
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([
+    { "Mục": "File cũ", "Giá trị": _cmp.file },
+    { "Mục": "Khoảng ngày so sánh", "Giá trị": `${_cmp.range.start || "—"} → ${_cmp.range.end || "—"}` },
+    { "Mục": "Số chặng trong file cũ", "Giá trị": s.old_total },
+    { "Mục": "Số chặng hiện tại", "Giá trị": s.current_total },
+    { "Mục": "Giống nhau", "Giá trị": s.unchanged },
+    { "Mục": "Không có trong file cũ (mới)", "Giá trị": s.added },
+    { "Mục": "Bị mất (có trong file cũ, nay không còn)", "Giá trị": s.missing },
+    { "Mục": "Bị chỉnh sửa", "Giá trị": s.modified },
+  ]), "Tổng hợp");
+  const add = (name, arr, empty) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(arr.length ? arr : [{ "Thông báo": empty }]), name);
+  add("Không có trong file cũ", _cmp.added.map(flat), "Không có");
+  add("Bị mất", _cmp.missing.map(flat), "Không có");
+  add("Bị chỉnh sửa", _cmp.modified.map(m => ({
+    "Ngày (mới)": m.new.flight_date, "Tàu (mới)": m.new.registration, "Số hiệu": m.new.flight_number,
+    "Chặng": `${m.new.origin}-${m.new.destination}`, "Thay đổi": m.changes.join("; "),
+    "Ngày (cũ)": m.old.flight_date, "Tàu (cũ)": m.old.registration, "Giờ đi cũ": m.old.dep_utc, "Giờ đến cũ": m.old.arr_utc,
+    "Giờ đi mới": m.new.dep_utc, "Giờ đến mới": m.new.arr_utc, "SVC cũ": m.old.service_code, "SVC mới": m.new.service_code,
+    "Trạng thái cũ": m.old.status, "Trạng thái mới": m.new.status,
+  })), "Không có");
+  XLSX.writeFile(wb, `SoSanhLich_${getCurrentFormattedDate()}.xlsx`);
+}
+
 // ─── Mass SVC by flight number (Quy tắc → SVC theo số hiệu) ──────────────────
 async function runSvcMass(dryRun) {
   const payload = {
@@ -3781,7 +4146,7 @@ function _renderTTRows(container, data) {
     const hdr = `<tr>
       <th>Tàu</th><th>Chặng bay</th><th>Chuyến</th><th>SVC</th>
       <th>Cất (${data.timezone})</th><th>Hạ (${data.timezone})</th>${extraTzHdr}
-      <th>Block</th><th>Distance</th><th>Ngày bay</th><th>Day</th><th>Số CB</th><th>Ghế</th>${rHdr}</tr>`;
+      <th>Block</th><th>Ngày bay</th><th>Day</th><th>Số CB</th><th>Ghế</th><th>Distance</th>${rHdr}</tr>`;
     let rowsHtml = "";
     let lastRoute = "";
     sorted.forEach((r, idx) => {
@@ -3796,11 +4161,13 @@ function _renderTTRows(container, data) {
         <td>${r.service_code || "J"}</td>
         <td>${r.dep_display}</td><td>${r.arr_display}</td>${extraTzCells(r)}
         <td>${minToHHMM(r.block_time_minutes)}</td>
-        <td>${r.distance_km || ""}</td>
+        
         <td>${r.date_range || r.flight_date || ""}</td>
         <td>${r.day_of_week || ""}</td>
         <td>${r.flight_count || 1}</td>
-        <td>${r.total_seats || r.seats || 0}</td>${rosterCells(r, idx)}</tr>`;
+        <td>${r.total_seats || r.seats || 0}</td>
+        <td>${r.distance_km || ""}</td>
+        ${rosterCells(r, idx)}</tr>`;
     });
     container.insertAdjacentHTML("beforeend",
       `<table class="tt-table"><thead>${hdr}</thead><tbody>${rowsHtml}</tbody></table>`);
@@ -3840,7 +4207,7 @@ function _renderTTRows(container, data) {
     const hdr = `<tr>
       <th>Tàu</th><th>Chặng bay</th><th>Chuyến</th><th>SVC</th>
       <th>Cất (${data.timezone})</th><th>Hạ (${data.timezone})</th>${extraTzHdr}
-      <th>Block</th><th>Distance</th><th>Ngày bay</th><th>Day</th><th>Số CB</th><th>Ghế</th>${rHdr}</tr>`;
+      <th>Block</th><th>Ngày bay</th><th>Day</th><th>Số CB</th><th>Ghế</th><th>Distance</th>${rHdr}</tr>`;
     const rowsHtml = displayRows.map((r, idx) => {
       const isManual = state._crewSetOverrides && state._crewSetOverrides[_rowKey(r)] !== undefined;
       return `<tr data-row-idx="${idx}" data-row-key="${_rowKey(r)}"${isManual ? ' class="tt-row-manual"' : ""}>
@@ -3850,10 +4217,12 @@ function _renderTTRows(container, data) {
       <td>${r.service_code || "J"}</td>
       <td>${r.dep_display}</td><td>${r.arr_display}</td>${extraTzCells(r)}
       <td>${minToHHMM(r.block_time_minutes)}</td>
-      <td>${r.distance_km || ""}</td>
+     
       <td>${r.date_range || r.flight_date || ""}</td><td>${r.day_of_week}</td>
       <td>${r.flight_count || 1}</td>
-      <td>${r.total_seats || 0}</td>${rosterCells(r, idx)}</tr>`;
+      <td>${r.total_seats || 0}</td>
+       <td>${r.distance_km || ""}</td>
+      ${rosterCells(r, idx)}</tr>`;
     }).join("");
     container.insertAdjacentHTML("beforeend",
       `<table class="tt-table"><thead>${hdr}</thead><tbody>${rowsHtml}</tbody></table>`);
@@ -3865,7 +4234,7 @@ function _renderTTRows(container, data) {
     const hdr = `<tr>
       <th>Tàu</th><th>Chặng bay</th><th>Chuyến</th><th>SVC</th>
       <th>Cất (${data.timezone})</th><th>Hạ (${data.timezone})</th>${extraTzHdr}
-      <th>Block</th><th>Distance</th><th>Ngày bay</th><th>Day</th><th>Số CB</th><th>Ghế</th>${rHdr}</tr>`;
+      <th>Block</th><th>Ngày bay</th><th>Day</th><th>Số CB</th><th>Ghế</th><th>Distance</th>${rHdr}</tr>`;
     const rowsHtml = displayRows.map((r, idx) => `<tr>
       <td>${r.aircraft ? r.aircraft.join(", ") : ""}</td>
       <td>${r.route || r.origin + "-" + r.destination}</td>
@@ -3873,10 +4242,12 @@ function _renderTTRows(container, data) {
       <td>${r.service_code || "J"}</td>
       <td>${r.dep_display}</td><td>${r.arr_display}</td>${extraTzCells(r)}
       <td>${minToHHMM(r.block_time_minutes)}</td>
-      <td>${r.distance_km || ""}</td>
+      
       <td>${r.date_range}</td><td>${r.day_of_week}</td>
       <td>${r.flight_count}</td>
-      <td>${r.total_seats || 0}</td>${rosterCells(r, idx)}</tr>`).join("");
+      <td>${r.total_seats || 0}</td>
+      <td>${r.distance_km || ""}</td>
+      ${rosterCells(r, idx)}</tr>`).join("");
     container.insertAdjacentHTML("beforeend",
       `<table class="tt-table"><thead>${hdr}</thead><tbody>${rowsHtml}</tbody></table>`);
   }
@@ -4020,6 +4391,33 @@ function openExportFile() {
   _openFormatPicker("export");
 }
 
+/** Admin: save every database (main + demos) as one ZIP of Excel files */
+async function saveAllDatabases() {
+  if (!isAdminLike()) return;
+  const btn = doc("btnSaveAll");
+  if (btn) btn.disabled = true;
+  try {
+    showToast("Đang xuất tất cả database...", "info");
+    const res = await fetch("/api/export/all-databases");
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      throw new Error(d.detail || `HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `Pika_ALL_${getCurrentFormattedDate()}.zip`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("Đã lưu toàn bộ database (file ZIP)", "success");
+  } catch (e) {
+    alert("Lỗi lưu toàn bộ: " + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 /** Mở modal chọn định dạng Import */
 function openImportFile() {
   _openFormatPicker("import");
@@ -4109,6 +4507,7 @@ async function _exportScheduleJSON() {
 
 /** Import từ file Excel (.xlsx) */
 async function handleImportFileXLSX(e) {
+  if (!requireSectorEdit()) { e.target.value = ""; return; }
   const file = e.target.files[0];
   if (!file) return;
 
@@ -4151,6 +4550,7 @@ async function handleImportFileXLSX(e) {
 
 /** Import từ file JSON */
 async function handleImportFileJSON(e) {
+  if (!requireSectorEdit()) { e.target.value = ""; return; }
   const file = e.target.files[0];
   if (!file) return;
 
@@ -4246,6 +4646,7 @@ function bindTabs() {
 // ─── Context-menu actions ─────────────────────────────────────────────────────
 /** Cancel a list of sectors (bulk-aware), pushing a single undo/redo history entry. */
 async function cancelSectorsList(toCancel) {
+  if (!requireSectorEdit()) return;
   if (!toCancel || toCancel.length === 0) return;
   const ids = toCancel.map(s => s.id);
   const label = toCancel.length > 1
@@ -4274,6 +4675,7 @@ async function cancelSectorsList(toCancel) {
 
 /** Cancel whatever sectors are currently multi-selected in the Gantt (footer "Huỷ đã chọn" button). */
 async function cancelSelectedSectors() {
+  if (!requireSectorEdit()) return;
   const selectedIds = gantt.getSelectedSectorIds();
   if (selectedIds.length === 0) return;
   const toCancel = (state.allSectors || state.sectors).filter(s => selectedIds.includes(s.id) && s.status !== "cancelled");
@@ -4281,7 +4683,7 @@ async function cancelSelectedSectors() {
     showToast("Các chặng đã chọn đều đã bị huỷ", "warn");
     return;
   }
-  if (!confirm(`Huỷ ${toCancel.length} chặng bay đã chọn?\nCác chặng sẽ được chuyển vào dòng HUỶ, có thể khôi phục trong 24h, sau đó tự động xoá vĩnh viễn.`)) return;
+  if (!confirm(`Huỷ ${toCancel.length} chặng bay đã chọn?\nCác chặng sẽ được chuyển vào dòng HUỶ` + (state.autoPurge ? ", có thể khôi phục trong 24h, sau đó tự động xoá vĩnh viễn." : " (chế độ tự xoá 24h đang TẮT — giữ lại đến khi bạn xoá).") )) return;
   await cancelSectorsList(toCancel);
   gantt._clearSelection();
 }
@@ -4319,6 +4721,7 @@ function bindContextMenu() {
 
   doc("cmRestore").addEventListener("click", async () => {
     if (!_ctxSector) return;
+    if (!requireSectorEdit()) return;
     const selectedIds = gantt.getSelectedSectorIds();
     const toRestore = (selectedIds.length > 1 && selectedIds.includes(_ctxSector.id))
       ? (state.allSectors || state.sectors).filter(s => selectedIds.includes(s.id) && s.status === "cancelled")
@@ -4372,13 +4775,14 @@ function bindContextMenu() {
  *  - Sectors ALREADY in the HUỶ row are permanently deleted (after confirm).
  */
 async function deleteOrCancelSectors(targets) {
+  if (!requireSectorEdit()) return;
   if (!targets || targets.length === 0) return;
   const active    = targets.filter(s => s.status !== "cancelled");
   const cancelled = targets.filter(s => s.status === "cancelled");
 
   if (active.length > 0) {
     await cancelSectorsList(active);
-    showToast(`Đã chuyển ${active.length} chặng vào dòng HUỶ (tự xoá sau 24h nếu không khôi phục)`, "info");
+    showToast(`Đã chuyển ${active.length} chặng vào dòng HUỶ` + (state.autoPurge ? " (tự xoá sau 24h nếu không khôi phục)" : ""), "info");
   }
   if (cancelled.length === 0) return;
 
@@ -5523,6 +5927,7 @@ function openSwapModal(ac) {
 }
 
 async function confirmSwap() {
+  if (!requireSectorEdit()) return;
   const acAId = parseInt(doc("swapAcAId").value, 10);
   const acBId = parseInt(doc("swapAcBId").value, 10);
   const scope = doc("swapDateScope").value;
@@ -5745,6 +6150,10 @@ function bindUI() {
   doc("btnReport").addEventListener("click",      openReportModal);
   doc("btnExport").addEventListener("click",      openExportModal);
   doc("btnSaveFile").addEventListener("click",   openExportFile);
+  const _btnAutoPurge = doc("btnAutoPurge");
+  if (_btnAutoPurge) _btnAutoPurge.addEventListener("click", toggleAutoPurge);
+  const _btnSaveAll = doc("btnSaveAll");
+  if (_btnSaveAll) _btnSaveAll.addEventListener("click", saveAllDatabases);
   doc("btnImportFile").addEventListener("click", openImportFile);
   doc("importFileInputXLSX").addEventListener("change", handleImportFileXLSX);
   doc("importFileInputJSON").addEventListener("change",  handleImportFileJSON);
@@ -6111,6 +6520,22 @@ function bindUI() {
 
 
 
+  // Optimized + Compare
+  const _bOptAdd = doc("btnOptAddRow"); if (_bOptAdd) _bOptAdd.addEventListener("click", () => optAddRow());
+  const _bOptApply = doc("btnOptApply"); if (_bOptApply) _bOptApply.addEventListener("click", applyOptimize);
+  const _bOptWarn = doc("btnOptWarn"); if (_bOptWarn) _bOptWarn.addEventListener("click", showOptWarnModal);
+  const _bOptHide = doc("btnOptWarnHide"); if (_bOptHide) _bOptHide.addEventListener("click", () => closeModal("optWarnModalOverlay"));
+  const _bOptClear = doc("btnOptWarnClear"); if (_bOptClear) _bOptClear.addEventListener("click", () => {
+    if (_optLast) _optLast.unresolved = [];
+    _updateOptWarnBadge(); closeModal("optWarnModalOverlay");
+  });
+  const _bOptXls = doc("btnOptWarnExcel"); if (_bOptXls) _bOptXls.addEventListener("click", downloadOptWarnExcel);
+  const _bCmp = doc("btnCompare"); if (_bCmp) _bCmp.addEventListener("click", openCompareModal);
+  const _bRunCmp = doc("btnRunCompare"); if (_bRunCmp) _bRunCmp.addEventListener("click", runCompare);
+  const _bCmpXls = doc("btnCompareExcel"); if (_bCmpXls) _bCmpXls.addEventListener("click", downloadCompareExcel);
+  document.querySelectorAll("#compareTabs .help-tab").forEach(b => b.addEventListener("click", () => _renderCompareTab(b.dataset.cmp)));
+  optRefreshAircraft();
+
   // Mass SVC by flight number
   const _btnDelAllAc = doc("btnDeleteAllAircraft");
   if (_btnDelAllAc) _btnDelAllAc.addEventListener("click", deleteAllAircraft);
@@ -6136,8 +6561,10 @@ function bindUI() {
   if (_auditFilterEntity) _auditFilterEntity.addEventListener("change", renderAuditLog);
   const _auditFilterAction = doc("auditFilterAction");
   if (_auditFilterAction) _auditFilterAction.addEventListener("change", renderAuditLog);
+  const _auditUserSel = doc("auditFilterUser");
+  if (_auditUserSel) _auditUserSel.addEventListener("change", renderAuditLog);
   let _auditDebounce = null;
-  ["auditFilterUser", "auditSearch"].forEach(id => {
+  ["auditSearch"].forEach(id => {
     const el = doc(id);
     if (el) el.addEventListener("input", () => {
       clearTimeout(_auditDebounce);
@@ -6276,7 +6703,7 @@ function openNoteModal(note, dateStr) {
 
   const btnDel = doc("btnDeleteNote");
   if (btnDel) {
-    btnDel.classList.toggle("hidden", !isEdit || state.userRole !== "admin");
+    btnDel.classList.toggle("hidden", !isEdit || !isAdminLike());
   }
 
   doc("noteModalOverlay").classList.remove("hidden");

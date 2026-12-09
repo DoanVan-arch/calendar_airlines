@@ -91,8 +91,12 @@ class User(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     username = Column(String(50), unique=True, nullable=False)
     password_hash = Column(String(200), nullable=False)  # bcrypt hash
-    role = Column(String(20), default="viewer")  # "admin" | "viewer"
+    role = Column(String(20), default="viewer")  # "admin" | "semi_admin" | "mod" | "viewer"
     display_name = Column(String(100), nullable=True)
+    # Viewer may "Lưu lịch" on demo databases (never on the LIVE/main one) — set by admin
+    can_save = Column(Boolean, default=False, nullable=False, server_default="0")
+    # semi_admin may add/edit/delete/change flight sectors on the LIVE database — set by admin
+    can_edit_live = Column(Boolean, default=False, nullable=False, server_default="0")
 
 
 class Season(Base):

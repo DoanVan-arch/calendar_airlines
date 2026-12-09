@@ -93,6 +93,12 @@ def create_database_file(filename: str) -> None:
             conn.commit()
         except Exception:
             pass  # column already exists
+        for _col in ("can_save", "can_edit_live"):
+            try:
+                conn.execute(text(f"ALTER TABLE users ADD COLUMN {_col} BOOLEAN NOT NULL DEFAULT 0"))
+                conn.commit()
+            except Exception:
+                pass  # column already exists
 
         # Performance: index the columns used by almost every query (date/
         # aircraft/status filters on flight_sectors, and date-range lookups on

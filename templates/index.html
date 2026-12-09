@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PikA - Pickleball Airways</title>
-  <link rel="stylesheet" href="/static/css/style.css?v=93" />
+  <link rel="stylesheet" href="/static/css/style.css?v=96" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" crossorigin="anonymous" />
 </head>
 <body>
@@ -71,6 +71,10 @@
   <button class="btn btn-secondary" id="btnExport"><i class="fas fa-file-export"></i> Xuất TT</button>
   <button class="btn btn-secondary" id="btnImportFile"><i class="fas fa-file-import"></i> Import</button>
   <button class="btn btn-secondary" id="btnSaveFile"><i class="fas fa-save"></i> Lưu lịch</button>
+  <button class="btn btn-secondary" id="btnCompare" title="So sánh lịch bay hiện tại với một file đã lưu (Excel/JSON): chặng không có, bị mất, bị chỉnh sửa"><i class="fas fa-code-compare"></i> So sánh lịch</button>
+  <button class="btn btn-warning" id="btnOptWarn" style="display:none" title="Cảnh báo Optimized chưa xử lý"><i class="fas fa-exclamation-triangle"></i> Optimized: <b id="optWarnCount">0</b></button>
+  <button class="btn btn-secondary" id="btnSaveAll" style="display:none" title="Admin: lưu lịch của TẤT CẢ database (1 file ZIP, mỗi DB một file Excel)"><i class="fas fa-database"></i> Lưu toàn bộ</button>
+  <button class="btn btn-secondary" id="btnAutoPurge" style="display:none" title="Bật/tắt chế độ tự động xoá vĩnh viễn các chặng ở dòng HUỶ sau 24h (áp dụng cho database đang chọn)"><i class="fas fa-hourglass-half"></i> Tự xoá HUỶ 24h: <b id="autoPurgeState">BẬT</b></button>
   <button class="btn btn-danger" id="btnClearSchedule" title="Xoá lịch bay theo giai đoạn / ngày / line tàu"><i class="fas fa-eraser"></i> Xoá lịch</button>
   <div class="separator"></div>
   <div class="season-badge" id="seasonBadge" title="Mùa bay hiện tại">
@@ -401,6 +405,7 @@
         <button class="tab-btn" data-tab="tabRegistration">Registration</button>
         <button class="tab-btn" data-tab="tabServiceCode">Service Code</button>
         <button class="tab-btn" data-tab="tabSvcMass">SVC theo số hiệu</button>
+        <button class="tab-btn admin-only" data-tab="tabOptimize">Optimized</button>
         
         <button class="tab-btn admin-only" data-tab="tabSeasons">Mùa bay</button>
         <button class="tab-btn admin-only" data-tab="tabUsers">Người dùng</button>
@@ -513,6 +518,27 @@
       </div>
       </div>
 
+      <!-- Optimized: move flights out of a maintenance window -->
+      <div class="tab-content" id="tabOptimize">
+        <p class="hint-text" style="margin-bottom:8px;">
+          Nhập danh sách tàu bay cần bảo trì (<b>giờ UTC</b>). Bấm <b>Áp dụng</b>: mọi chặng bay của tàu đó nằm trong khoảng thời gian bảo trì sẽ tự động
+          chuyển sang tàu bay khác <b>chỉ khi</b> tàu đó (1) không có chặng nào trùng giờ, vẫn đủ <b>TAT</b> trước/sau, và (2) chặng trước đáp đúng điểm cất cánh,
+          chặng sau cất đúng điểm hạ cánh. Không có tàu phù hợp thì giữ nguyên và hiện cảnh báo (có thể tải Excel hoặc ẩn tạm để chỉnh sửa).
+        </p>
+        <div class="table-wrapper">
+          <table class="data-table" id="optTable">
+            <thead><tr><th>Tàu bay</th><th>Từ giờ (UTC)</th><th>Đến giờ (UTC)</th><th>Ngày bảo trì</th><th></th></tr></thead>
+            <tbody id="optTableBody"></tbody>
+          </table>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap;">
+          <button class="btn btn-secondary btn-sm" id="btnOptAddRow"><i class="fas fa-plus"></i> Thêm dòng</button>
+          <button class="btn btn-primary btn-sm" id="btnOptApply"><i class="fas fa-bolt"></i> Áp dụng</button>
+          <span class="hint-text">Giờ nhập dạng <code>2h30</code>, <code>7h</code> hoặc <code>02:30</code>. Khoảng qua nửa đêm (VD 22h → 3h) được hiểu là sang ngày hôm sau.</span>
+        </div>
+        <div id="optResult" class="hint-text" style="margin-top:8px;"></div>
+      </div>
+
       <!-- Mass SVC by flight number tab -->
       <div class="tab-content" id="tabSvcMass">
         <p class="hint-text" style="margin-bottom:10px;">
@@ -554,7 +580,7 @@
         </div>
          <div class="table-wrapper">
         <table class="data-table" id="userTable">
-          <thead><tr><th>Tên đăng nhập</th><th>Tên hiển thị</th><th>Quyền</th><th></th></tr></thead>
+          <thead><tr><th>Tên đăng nhập</th><th>Tên hiển thị</th><th>Quyền</th><th>Cấp thêm</th><th></th></tr></thead>
           <tbody id="userTableBody"></tbody>
         </table>
       </div>
@@ -821,18 +847,23 @@
 
         <h3>Các loại tài khoản</h3>
         <table class="data-table help-table">
-          <thead><tr><th>Chức năng</th><th>Viewer</th><th>Mod — DB chính</th><th>Mod — DB demo</th><th>Admin</th></tr></thead>
+          <thead><tr><th>Chức năng</th><th>Viewer</th><th>Mod — DB chính</th><th>Mod — DB demo</th><th>Semi Admin</th><th>Admin</th></tr></thead>
           <tbody>
-            <tr><td>Xem Gantt / Tuần / Tháng, cảnh báo, lịch sử</td><td>✔</td><td>✔</td><td>✔</td><td>✔</td></tr>
-            <tr><td>Xuất Timetable, Báo cáo, Lưu lịch (file)</td><td>✔</td><td>✔</td><td>✔</td><td>✔</td></tr>
-            <tr><td>Thêm chặng, Thêm chuỗi, Import mẫu, Copy/Paste chặng</td><td>✘</td><td>✔</td><td>✔</td><td>✔</td></tr>
-            <tr><td>Sửa / kéo thả / huỷ / khôi phục / xoá chặng</td><td>✘</td><td>✘</td><td>✔</td><td>✔</td></tr>
-            <tr><td>Thêm / sửa / xoá tàu bay, bảo dưỡng, ghi chú</td><td>✘</td><td>✘</td><td>✔</td><td>✔</td></tr>
-            <tr><td>Quy tắc (TAT, Block time, Sân bay, Registration, Service code, Roster)</td><td>Xem</td><td>Xem</td><td>✔</td><td>✔</td></tr>
-            <tr><td>Xoá lịch theo giai đoạn, Import toàn bộ lịch</td><td>✘</td><td>✘</td><td>✔</td><td>✔</td></tr>
-            <tr><td>Quản lý người dùng & cơ sở dữ liệu (DB)</td><td>✘</td><td>✘</td><td>✘</td><td>✔</td></tr>
+            <tr><td>Xem Gantt / Tuần / Tháng, cảnh báo, lịch sử</td><td>✔</td><td>✔</td><td>✔</td><td>✔</td><td>✔</td></tr>
+            <tr><td>Xuất Timetable, Báo cáo</td><td>✔</td><td>✔</td><td>✔</td><td>✔</td><td>✔</td></tr>
+            <tr><td>Lưu lịch (file Excel/JSON của DB đang chọn)</td><td>Chỉ DB demo <b>và</b> được admin tích cho phép</td><td>✔</td><td>✔</td><td>✔</td><td>✔</td></tr>
+            <tr><td>Lưu toàn bộ (ZIP tất cả database)</td><td>✘</td><td>✘</td><td>✘</td><td>✔</td><td>✔</td></tr>
+            <tr><td>Thêm chặng, Thêm chuỗi, Import mẫu, Copy/Paste chặng</td><td>✘</td><td>✔</td><td>✔</td><td>DB demo ✔ · DB LIVE chỉ khi được admin tích cho phép</td><td>✔</td></tr>
+            <tr><td>Sửa / kéo thả / huỷ / khôi phục / xoá chặng, đổi SVC hàng loạt</td><td>✘</td><td>✘</td><td>✔</td><td>DB demo ✔ · DB LIVE chỉ khi được admin tích cho phép</td><td>✔</td></tr>
+            <tr><td>Thêm / sửa / xoá tàu bay, bảo dưỡng, ghi chú, Quy tắc (TAT, Block time, Sân bay, Registration, Service code, Roster)</td><td>Xem</td><td>✘</td><td>✔</td><td>✔ (kể cả DB LIVE)</td><td>✔</td></tr>
+            <tr><td>Xoá lịch, Xoá tất cả tàu, Import toàn bộ lịch</td><td>✘</td><td>✘</td><td>✔</td><td>DB demo ✔ · DB LIVE chỉ khi được admin tích cho phép</td><td>✔</td></tr>
+            <tr><td>Bật/tắt chế độ tự xoá chặng HUỶ sau 24h</td><td>✘</td><td>✘</td><td>✔</td><td>DB demo ✔ · DB LIVE chỉ khi được tích</td><td>✔</td></tr>
+            <tr><td>Quản lý người dùng (tạo/sửa/xoá viewer, mod) & cơ sở dữ liệu</td><td>✘</td><td>✘</td><td>✘</td><td>✔</td><td>✔</td></tr>
+            <tr><td>Tạo/sửa/xoá tài khoản admin & semi admin, tích các ô cấp quyền</td><td>✘</td><td>✘</td><td>✘</td><td>✘</td><td>✔</td></tr>
           </tbody>
         </table>
+        <p class="hint-text"><b>Ô tích cấp quyền</b> (Quy tắc → Người dùng, cột "Cấp thêm", chỉ Admin thao tác được, có hiệu lực ngay không cần đăng nhập lại):
+          <b>Viewer → "Được lưu lịch (DB demo)"</b>; <b>Semi Admin → "Được sửa chặng ở DB LIVE"</b>.</p>
         <p class="hint-text">"DB chính" là cơ sở dữ liệu mặc định (lịch thật). "DB demo" là các cơ sở dữ liệu thử nghiệm (Demo 1…10),
           chọn ở ô <b>Chọn cơ sở dữ liệu</b> trên thanh tiêu đề. Nút nào bạn không có quyền sẽ bị ẩn hoặc báo lỗi "không có quyền".</p>
 
@@ -860,9 +891,10 @@
           <li><b>Xem chi tiết chặng:</b> rê chuột lên khối chặng để xem tooltip (giờ UTC & LCT, block time, service code, trạng thái huỷ…).</li>
           <li><b>Zoom Gantt:</b> giữ <kbd>Ctrl</kbd> + lăn chuột trên biểu đồ.</li>
           <li><b>Cảnh báo:</b> xem ở bảng bên phải, click để định vị chặng.</li>
+          <li><b>Lưu lịch:</b> Viewer chỉ lưu được lịch khi đang ở <b>database demo</b> <b>và</b> đã được admin tích "Được lưu lịch" cho tài khoản của bạn (ở DB chính, hoặc khi chưa được cấp quyền, nút bị ẩn).</li>
           <li><b>Xuất TT</b> (Timetable): chọn khoảng ngày, loại <b>Daily</b> (mỗi dòng 1 ngày) hoặc <b>Group</b> (gộp theo giờ), múi giờ, bấm Xem → tải Excel/JSON. Xem chi tiết ở tab "Import / Paste / Xuất".</li>
           <li><b>Báo cáo:</b> tổng block hours, số chặng, số ghế theo tàu hoặc theo đường bay; tải Excel.</li>
-          <li><b>Lịch sử:</b> xem ai đã thay đổi gì, lọc theo đối tượng/hành động/người dùng/từ khoá.</li>
+          <li><b>Lịch sử:</b> hiển thị theo <b>database đang chọn</b> (đổi DB thì lịch sử đổi theo); lọc theo người dùng bằng danh sách chọn. Xem ai đã thay đổi gì, lọc theo đối tượng/hành động/người dùng/từ khoá.</li>
           <li><b>Quy tắc:</b> xem các bảng TAT, Block time, Sân bay, Registration, Service code, Roster (không sửa được).</li>
         </ol>
       </section>
@@ -886,11 +918,16 @@
 
       <!-- ── Admin ────────────────────────────────────────── -->
       <section class="help-section hidden" data-help-section="admin">
+        <h3>Tài khoản Semi Admin</h3>
+        <p>Có đủ quyền như Admin (quy tắc, tàu bay, bảo dưỡng, người dùng viewer/mod, cơ sở dữ liệu, Lưu toàn bộ…) <b>nhưng không được thêm / sửa / xoá / thay đổi chặng bay ở database LIVE</b>
+          (gồm Thêm chặng, Thêm chuỗi, Import mẫu, kéo thả, huỷ/khôi phục/xoá, đổi SVC hàng loạt, Xoá lịch, Xoá tàu, Import lịch). Trên các database demo, Semi Admin được sửa chặng bình thường.
+          Nếu Admin tích <b>"Được sửa chặng ở DB LIVE"</b> cho tài khoản này thì Semi Admin mới được sửa chặng ở DB LIVE. Semi Admin không thể tạo/sửa/xoá tài khoản admin hay semi admin, và không tự tích quyền cho mình.</p>
         <h3>Tài khoản Admin — toàn quyền</h3>
         <h4>Tàu bay</h4>
         <ul>
           <li><b>Thêm tàu:</b> nhập số đăng bạ, loại tàu, màu; liên kết với <b>Registration</b> (số ghế, MTOW…). Tàu chưa liên kết Registration là tàu <b>TẠM</b> và không được tính vào Timetable/Báo cáo.</li>
           <li><b>Chuột phải vào tên tàu:</b> Hoán đổi tuyến với tàu khác (theo ngày/khoảng ngày/toàn bộ), Copy cả line, Paste nhanh, Chỉnh sửa, Xoá tàu.</li>
+          <li><b>Lưu toàn bộ:</b> nút cạnh "Lưu lịch" — tải 1 file ZIP gồm mỗi database (DB chính + các DB demo) một file Excel, dùng để sao lưu toàn hệ thống.</li>
           <li><b>Xoá tất cả tàu:</b> nút đỏ cạnh "Thêm tàu" — xoá toàn bộ tàu kèm mọi chặng bay và bảo dưỡng (phải xác nhận 2 bước, không hoàn tác được).</li>
           <li><b>Sắp xếp thứ tự tàu:</b> kéo thả tên tàu ở cột bên trái.</li>
         </ul>
@@ -910,9 +947,25 @@
           <li><b>Roster:</b> bảng FDP tối đa, sign-on/sign-off dùng để tính Crew Set trong Timetable.</li>
           <li><b>Mùa bay:</b> định nghĩa mùa Hè/Đông IATA (hiện ở huy hiệu mùa trên thanh công cụ).</li>
         </ul>
+        <h4>Optimized — chuyển chặng khi tàu bảo trì (Quy tắc → tab Optimized)</h4>
+        <ol>
+          <li>Thêm dòng cho mỗi tàu cần bảo trì: <b>tàu bay</b>, <b>từ giờ</b>, <b>đến giờ</b> (UTC, nhập <code>2h30</code>, <code>7h</code> hoặc <code>02:30</code>) và <b>ngày</b>. Khung giờ qua nửa đêm (22h → 3h) được hiểu là sang ngày hôm sau.</li>
+          <li>Bấm <b>Áp dụng</b>: các chặng của tàu đó nằm trong khung giờ được gom thành một chuỗi (VD CXR-HAN, HAN-CXR) rồi chuyển <b>nguyên chuỗi</b> sang một tàu khác thoả <b>cả hai</b> điều kiện:
+            (1) không có chặng nào trùng giờ và vẫn đủ <b>TAT</b> trước/sau chuỗi (theo quy tắc TAT của sân bay);
+            (2) chặng ngay trước <b>hạ cánh</b> đúng sân bay cất cánh đầu chuỗi, và chặng ngay sau <b>cất cánh</b> đúng sân bay hạ cánh cuối chuỗi.</li>
+          <li>Tàu không có chặng nào quanh thời điểm đó (không biết đang ở đâu), tàu đang bảo trì hoặc tàu "TẠM" không được chọn. Ưu tiên tàu cùng loại.</li>
+          <li>Chuỗi nào không có tàu phù hợp thì <b>giữ nguyên</b> và hiện bảng cảnh báo kèm lý do: bấm <b>Tải Excel</b> để lưu danh sách, <b>Ẩn tạm để chỉnh sửa</b> để đóng (nút cam <b>Optimized: N</b> trên thanh công cụ mở lại), hoặc <b>Xoá cảnh báo</b>.</li>
+          <li>Thao tác có thể Undo bằng <kbd>Ctrl+Z</kbd> và được ghi vào Lịch sử (hành động "Tối ưu bảo trì"). Chỉ tài khoản được sửa chặng ở database đang chọn mới dùng được.</li>
+        </ol>
+        <h4>So sánh lịch với file đã lưu</h4>
+        <ol>
+          <li>Bấm <b>So sánh lịch</b> (thanh công cụ) → chọn file lịch cũ đã lưu bằng <b>Lưu lịch</b> (Excel hoặc JSON); có thể giới hạn khoảng ngày.</li>
+          <li>Kết quả chia 3 danh sách: <b>Không có trong file cũ</b> (chặng mới thêm), <b>Bị mất</b> (có trong file cũ nhưng nay không còn) và <b>Bị chỉnh sửa</b> (cùng chuyến nhưng khác giờ, tàu, ngày, SVC, trạng thái… kèm "cũ → mới").</li>
+          <li>Bấm <b>Tải kết quả Excel</b> để lưu cả 3 danh sách (kèm sheet Tổng hợp). Cùng quyền với nút Lưu lịch.</li>
+        </ol>
         <h4>Người dùng & cơ sở dữ liệu</h4>
         <ul>
-          <li><b>Người dùng:</b> tạo/sửa/xoá tài khoản, đặt vai trò <b>viewer / mod / admin</b>, đổi mật khẩu.</li>
+          <li><b>Người dùng:</b> tạo/sửa/xoá tài khoản, đặt vai trò <b>viewer / mod / semi admin / admin</b>, đổi mật khẩu; cột <b>Cấp thêm</b> có ô tích: Viewer "Được lưu lịch (DB demo)", Semi Admin "Được sửa chặng ở DB LIVE".</li>
           <li><b>Cơ sở dữ liệu:</b> tạo DB mới (rỗng), đổi tên, đặt/xoá mật khẩu truy cập DB, xoá DB demo.</li>
         </ul>
         <h4>Khác</h4>
@@ -966,6 +1019,7 @@
             hoặc nhấn <kbd>Delete</kbd>. Chặng <b>chưa bị xoá</b> mà được chuyển xuống hàng <b>⊗ HUỶ</b> cuối Gantt.</li>
           <li><b>Trong 24 giờ</b> kể từ lúc huỷ, có thể <b>Khôi phục</b> (chuột phải → Khôi phục). Nếu giờ bay đã bị chặng khác chiếm, hệ thống sẽ báo trùng giờ.</li>
           <li><b>Sau 24 giờ</b> không khôi phục, chặng sẽ được <b>tự động xoá vĩnh viễn</b> (ghi lịch sử "Tự xoá (24h)", người thực hiện "system").</li>
+          <li><b>Nút "Tự xoá HUỶ 24h: BẬT/TẮT"</b> trên thanh công cụ bật/tắt chế độ tự xoá cho <b>database đang chọn</b>. Khi TẮT, chặng ở dòng HUỶ được giữ mãi cho đến khi bạn xoá thủ công; khi BẬT lại, thời gian 24h được đếm lại từ lúc bật.</li>
           <li>Muốn xoá ngay: chuột phải chặng trong hàng HUỶ → <b>Xoá vĩnh viễn</b> (hoặc chọn rồi nhấn <kbd>Delete</kbd>).</li>
         </ol>
         <p class="hint-text">Chặng trong hàng HUỶ không được tính vào cảnh báo, Timetable hay Báo cáo. Mọi bước đều có thể Undo bằng <kbd>Ctrl+Z</kbd> ngay sau khi thao tác.</p>
@@ -1026,11 +1080,71 @@
   </div>
 </div>
 
+<!-- Optimized warnings modal -->
+<div class="modal-overlay hidden" id="optWarnModalOverlay">
+  <div class="modal modal-lg" style="max-width:980px;">
+    <div class="modal-header">
+      <h2><i class="fas fa-exclamation-triangle" style="color:#f59e0b"></i> Optimized — kết quả</h2>
+      <button class="close-btn" data-close="optWarnModalOverlay" title="Ẩn tạm"><i class="fas fa-times"></i></button>
+    </div>
+    <div class="modal-body">
+      <div id="optWarnSummary" class="hint-text" style="margin-bottom:8px;"></div>
+      <div style="max-height:420px;overflow:auto;">
+        <table class="data-table" id="optWarnTable">
+          <thead><tr><th>Tàu bảo trì</th><th>Khung bảo trì (UTC)</th><th>Chặng bay chưa chuyển được</th><th>Lý do</th></tr></thead>
+          <tbody id="optWarnBody"></tbody>
+        </table>
+      </div>
+      <div id="optMovedBox" class="hidden" style="margin-top:10px;">
+        <b>Đã chuyển:</b>
+        <div id="optMovedList" class="hint-text" style="max-height:140px;overflow:auto;"></div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-danger" id="btnOptWarnClear" title="Bỏ cảnh báo này (không hiện lại nút Optimized)"><i class="fas fa-times-circle"></i> Xoá cảnh báo</button>
+      <button class="btn btn-secondary" id="btnOptWarnHide"><i class="fas fa-eye-slash"></i> Ẩn tạm để chỉnh sửa</button>
+      <button class="btn btn-success" id="btnOptWarnExcel"><i class="fas fa-file-excel"></i> Tải Excel</button>
+    </div>
+  </div>
+</div>
+
+<!-- Compare schedule modal -->
+<div class="modal-overlay hidden" id="compareModalOverlay">
+  <div class="modal modal-lg" style="max-width:1000px;">
+    <div class="modal-header">
+      <h2><i class="fas fa-code-compare"></i> So sánh lịch bay với file đã lưu</h2>
+      <button class="close-btn" data-close="compareModalOverlay"><i class="fas fa-times"></i></button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label>File lịch đã lưu cũ (Excel "Lưu lịch" hoặc JSON) <span class="required">*</span></label>
+        <input type="file" id="compareFileInput" accept=".xlsx,.xls,.json" />
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>Từ ngày <span class="hint-text">(tuỳ chọn)</span></label><input type="date" id="compareFrom" /></div>
+        <div class="form-group"><label>Đến ngày <span class="hint-text">(tuỳ chọn)</span></label><input type="date" id="compareTo" /></div>
+      </div>
+      <button class="btn btn-primary btn-sm" id="btnRunCompare"><i class="fas fa-play"></i> So sánh</button>
+      <div id="compareSummary" class="hint-text" style="margin-top:10px;"></div>
+      <div id="compareTabs" class="hidden" style="margin-top:8px;">
+        <button class="help-tab active" data-cmp="added">Không có trong file cũ (mới)</button>
+        <button class="help-tab" data-cmp="missing">Bị mất</button>
+        <button class="help-tab" data-cmp="modified">Bị chỉnh sửa</button>
+      </div>
+      <div id="compareResult" style="max-height:360px;overflow:auto;margin-top:6px;"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" data-close="compareModalOverlay">Đóng</button>
+      <button class="btn btn-success hidden" id="btnCompareExcel"><i class="fas fa-file-excel"></i> Tải kết quả Excel</button>
+    </div>
+  </div>
+</div>
+
 <!-- Audit Log Modal -->
 <div class="modal-overlay hidden" id="auditModalOverlay">
   <div class="modal modal-lg" id="auditModal">
     <div class="modal-header">
-      <h2><i class="fas fa-history"></i> Lịch sử thay đổi</h2>
+      <h2><i class="fas fa-history"></i> Lịch sử thay đổi — <span id="auditDbName" style="color:var(--accent)"></span></h2>
       <button class="close-btn" data-close="auditModalOverlay"><i class="fas fa-times"></i></button>
     </div>
     <div class="modal-body">
@@ -1051,8 +1165,9 @@
           <option value="PURGE">Tự xoá sau 24h</option>
           <option value="IMPORT">Import mẫu</option>
           <option value="SWAP">Đổi line tàu</option>
+          <option value="OPTIMIZE">Tối ưu bảo trì</option>
         </select>
-        <input type="text" id="auditFilterUser" placeholder="Người dùng..." style="width:130px;" />
+        <select id="auditFilterUser" title="Lọc theo người dùng" style="background:var(--bg-surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px;max-width:180px;"><option value="">-- Tất cả người dùng --</option></select>
         <input type="text" id="auditSearch" placeholder="Tìm trong chi tiết..." style="width:180px;" />
         <button class="btn btn-secondary btn-sm" id="btnRefreshAudit"><i class="fas fa-sync-alt"></i> Tải lại</button>
       </div>
@@ -1438,6 +1553,7 @@
         <select id="userRole">
           <option value="viewer">Xem (Viewer)</option>
           <option value="mod">Điều hành (Mod)</option>
+          <option value="semi_admin">Semi Admin (không sửa chặng ở DB LIVE)</option>
           <option value="admin">Quản trị (Admin)</option>
         </select>
       </div>
@@ -1803,10 +1919,10 @@
 </div>
 
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
-<script src="/static/js/api.js?v=93"></script>
-<script src="/static/js/history.js?v=93"></script>
-<script src="/static/js/gantt.js?v=93"></script>
-<script src="/static/js/app.js?v=93"></script>
+<script src="/static/js/api.js?v=96"></script>
+<script src="/static/js/history.js?v=96"></script>
+<script src="/static/js/gantt.js?v=96"></script>
+<script src="/static/js/app.js?v=96"></script>
 
 <!-- ── Format Picker Modal (Import / Export) ─────────────────────────── -->
 <div class="modal-overlay hidden" id="formatPickerOverlay">

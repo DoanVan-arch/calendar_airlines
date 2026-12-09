@@ -12,7 +12,7 @@ from ..models import (FlightSector, Aircraft, Airport, BlockTimeRule, TATRule,
                       Registration, Season, MaintenanceBlock, CalendarNote,
                       RouteColor, AppSetting, User, ServiceCode)
 from ..schemas import TimetableExportParams, ReportParams, ImportPayload
-from .auth import require_editor
+from .auth import require_editor, require_sector_editor, require_can_save, require_admin, get_session
 
 router = APIRouter()
 import io
@@ -509,7 +509,11 @@ def export_report(params: ReportParams, db: Session = Depends(get_db)):
 
 # ── Full schedule export (JSON for file download/import) ────────────────────
 @router.get("/schedule")
-def export_schedule(db: Session = Depends(get_db)):
+def export_schedule(request: Request, db: Session = Depends(get_db)):
+    require_can_save(request)
+    sess = get_session(request)
+    # Password hashes are only ever exported for admins (viewers can now save too).
+    include_users = bool(sess and sess.get("role") in ("admin", "semi_admin"))
     airports = [{"code": a.code, "name": a.name, "timezone_offset": a.timezone_offset,
                  "is_domestic": a.is_domestic, "curfew_open": a.curfew_open, "curfew_close": a.curfew_close}
                 for a in db.query(Airport).all()]
@@ -555,7 +559,7 @@ def export_schedule(db: Session = Depends(get_db)):
                     for s in db.query(AppSetting).all()]
     users = [{"id": u.id, "username": u.username, "password_hash": u.password_hash,
               "role": u.role, "display_name": u.display_name}
-             for u in db.query(User).all()]
+             for u in db.query(User).all()] if include_users else []
 
     return {
         "version": "2.0",
@@ -578,7 +582,7 @@ def export_schedule(db: Session = Depends(get_db)):
 # ── Import ─────────────────────────────────────────────────────────────────────
 @router.post("/import")
 def import_schedule(request: Request, payload: dict = Body(...), db: Session = Depends(get_db)):
-    require_editor(request)
+    require_sector_editor(request)
     replace_all = payload.get("replace_all", False)
 
     if replace_all:
@@ -950,7 +954,64 @@ def _norm_time(value):
 # ── Export ─────────────────────────────────────────────────────────────────────
 
 @router.get("/schedulexlsx")
-def export_schedule(db: Session = Depends(get_db)):
+def export_schedule_xlsx(request: Request, db: Session = Depends(get_db)):
+    require_can_save(request)
+    sess = get_session(request)
+    include_users = bool(sess and sess.get("role") in ("admin", "semi_admin"))
+    buf = _build_schedule_xlsx(db, include_users)
+    date_str = datetime.now().strftime('%d%b%y').upper()
+
+    filename = f"Pika_{date_str}.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+
+@router.get("/all-databases")
+def export_all_databases(request: Request):
+    """Admin only: save the schedule of EVERY registered database (main + demos)
+    in one ZIP, one Excel file per database (same format as "Lưu lịch")."""
+    require_admin(request)
+    import zipfile
+    import re as _re
+    from ..database import get_session_factory, SessionLocal
+    from ..models import AppDatabase
+
+    master = SessionLocal()
+    try:
+        dbs = master.query(AppDatabase).order_by(AppDatabase.is_default.desc(), AppDatabase.id).all()
+        entries = [(d.name, d.filename, bool(d.is_default)) for d in dbs]
+    finally:
+        master.close()
+
+    date_str = datetime.now().strftime('%d%b%y').upper()
+    zbuf = io.BytesIO()
+    used = set()
+    with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, filename, is_default in entries:
+            session = get_session_factory(filename)()
+            try:
+                xbuf = _build_schedule_xlsx(session, include_users=True)
+            finally:
+                session.close()
+            safe = _re.sub(r'[\\/:*?"<>|]+', "_", name).strip() or filename
+            base = f"Pika_{safe}{'_LIVE' if is_default else ''}_{date_str}"
+            fname, n = f"{base}.xlsx", 2
+            while fname in used:
+                fname, n = f"{base}_{n}.xlsx", n + 1
+            used.add(fname)
+            zf.writestr(fname, xbuf.getvalue())
+    zbuf.seek(0)
+    return StreamingResponse(
+        zbuf,
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename=Pika_ALL_{date_str}.zip"},
+    )
+
+
+def _build_schedule_xlsx(db: Session, include_users: bool = True) -> io.BytesIO:
     wb = openpyxl.Workbook()
     wb.remove(wb.active)  # remove default sheet
 
@@ -1066,8 +1127,8 @@ def export_schedule(db: Session = Depends(get_db)):
                  ["key", "value"],
                  [{"key": s.key, "value": s.value} for s in app_settings])
 
-    # Users
-    users = db.query(User).all()
+    # Users (password hashes) — only included for admins
+    users = db.query(User).all() if include_users else []
     _write_sheet(wb, "users",
                  ["id", "username", "password_hash", "role", "display_name"],
                  [{"id": u.id, "username": u.username, "password_hash": u.password_hash,
@@ -1078,15 +1139,7 @@ def export_schedule(db: Session = Depends(get_db)):
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
-
-    date_str = datetime.now().strftime('%d%b%y').upper()
-
-    filename = f"Pika_{date_str}.xlsx"
-    return StreamingResponse(
-        buf,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
-    )
+    return buf
 
 
 # ── Import ─────────────────────────────────────────────────────────────────────
@@ -1098,7 +1151,7 @@ async def import_schedule(
     replace_all: bool = Form(False),
     db: Session = Depends(get_db),
 ):
-    require_editor(request)
+    require_sector_editor(request)
     content = await file.read()
     wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
 

@@ -48,6 +48,7 @@ from ..schemas import (
     AppDatabaseUpdate,
     SetDatabasePasswordPayload,
     UserCreate,
+    UserFlagsUpdate,
     UserOut,
 )
 
@@ -70,6 +71,10 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 
 # ── Session helpers ────────────────────────────────────────────────────────────
+ADMIN_LIKE = ("admin", "semi_admin")
+ALL_ROLES = ("admin", "semi_admin", "mod", "viewer")
+
+
 def get_session(request: Request) -> Optional[dict]:
     """Return session dict if valid, else None."""
     return session_store.get_session_by_token(request)
@@ -80,7 +85,7 @@ def is_authenticated(request: Request) -> bool:
 
 
 def get_current_role(request: Request) -> str:
-    """Return 'admin'|'mod'|'viewer' for authenticated users, empty string if not auth."""
+    """Return 'admin'|'semi_admin'|'mod'|'viewer' for authenticated users, empty string if not auth."""
     sess = get_session(request)
     return sess["role"] if sess else ""
 
@@ -92,41 +97,114 @@ def is_master_db_session(request: Request) -> bool:
     return db_filename == MASTER_DB_FILENAME
 
 
-def require_admin(request: Request) -> None:
-    """Raise 403 if the current user is not admin.
-
-    This is strictly for user-management / database-registry endpoints, which
-    stay admin-only regardless of which database is currently selected.
-    """
+def get_user_flags(request: Request) -> dict:
+    """Live per-user permission flags (read from the users table on every call, so
+    an admin's checkbox change applies immediately without re-login)."""
     sess = get_session(request)
-    if not sess or sess.get("role") != "admin":
+    if not sess:
+        return {"can_save": False, "can_edit_live": False}
+    from ..database import SessionLocal
+    db = SessionLocal()
+    try:
+        u = db.query(User).filter(User.id == sess.get("user_id")).first()
+        return {
+            "can_save": bool(u and u.can_save),
+            "can_edit_live": bool(u and u.can_edit_live),
+        }
+    finally:
+        db.close()
+
+
+def require_admin(request: Request) -> None:
+    """Raise 403 unless the user is admin or semi_admin (user-management /
+    database-registry / all-database endpoints). Semi-admins have admin-equivalent
+    rights here; the only thing they lack is editing LIVE sectors (see
+    require_sector_editor) unless an admin granted it."""
+    sess = get_session(request)
+    if not sess or sess.get("role") not in ADMIN_LIKE:
         raise HTTPException(status_code=403, detail="Chỉ admin mới có quyền thực hiện thao tác này.")
 
 
-def require_mod_or_admin(request: Request) -> None:
-    """Raise 403 if the current user is not admin or mod.
+def require_true_admin(request: Request) -> None:
+    """Raise 403 unless the user is a full admin (not semi_admin). Used for the
+    permission checkboxes and for creating/editing admin-level accounts, so a
+    semi_admin can never grant themselves extra rights."""
+    sess = get_session(request)
+    if not sess or sess.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Chỉ admin (không phải semi admin) mới có quyền thực hiện thao tác này.")
 
-    Use only for actions that mod should always be allowed to do, on any
-    database (e.g. creating a sector, which covers copy/paste on the master DB).
+
+def require_can_save(request: Request) -> None:
+    """Permission to download ("Lưu lịch") the schedule of the CURRENT database.
+
+    - admin / semi_admin / mod: allowed on any database.
+    - viewer: only on demo databases (never the LIVE one) AND only if an admin
+      ticked "được lưu lịch" for that user.
     """
     sess = get_session(request)
-    if not sess or sess.get("role") not in ("admin", "mod"):
+    role = sess.get("role") if sess else None
+    if role in ADMIN_LIKE or role == "mod":
+        return
+    if role == "viewer":
+        if is_master_db_session(request):
+            raise HTTPException(status_code=403, detail="Tài khoản viewer không được lưu lịch ở database chính (LIVE).")
+        if not get_user_flags(request)["can_save"]:
+            raise HTTPException(status_code=403, detail="Tài khoản của bạn chưa được admin cấp quyền lưu lịch.")
+        return
+    raise HTTPException(status_code=403, detail="Bạn không có quyền thực hiện thao tác này.")
+
+
+def _semi_admin_live_blocked(request: Request) -> bool:
+    """True when the caller is a semi_admin on the LIVE database without the
+    'can_edit_live' grant."""
+    sess = get_session(request)
+    return bool(
+        sess and sess.get("role") == "semi_admin"
+        and is_master_db_session(request)
+        and not get_user_flags(request)["can_edit_live"]
+    )
+
+
+LIVE_SECTOR_DENIED = ("Tài khoản semi admin không được thêm/sửa/xoá/thay đổi chặng bay ở database LIVE "
+                      "(admin cần tích cho phép trong bảng người dùng).")
+
+
+def require_mod_or_admin(request: Request) -> None:
+    """Raise 403 if the current user is not admin, semi_admin or mod."""
+    sess = get_session(request)
+    if not sess or sess.get("role") not in ADMIN_LIKE + ("mod",):
         raise HTTPException(status_code=403, detail="Bạn không có quyền thực hiện thao tác này.")
+
+
+def require_sector_creator(request: Request) -> None:
+    """Creating sectors (add / chain / paste / import): admin, mod (any DB),
+    semi_admin (demo DBs, or LIVE only if granted)."""
+    require_mod_or_admin(request)
+    if _semi_admin_live_blocked(request):
+        raise HTTPException(status_code=403, detail=LIVE_SECTOR_DENIED)
+
+
+def require_sector_editor(request: Request) -> None:
+    """Editing/deleting/cancelling/moving existing sectors (and anything that
+    bulk-rewrites them): same as require_editor, but a semi_admin on the LIVE
+    database additionally needs the 'can_edit_live' grant."""
+    require_editor(request)
+    if _semi_admin_live_blocked(request):
+        raise HTTPException(status_code=403, detail=LIVE_SECTOR_DENIED)
 
 
 def require_editor(request: Request) -> None:
     """Raise 403 unless the user has full write/edit access to the currently
-    selected database's content (aircraft, sectors edits/deletes, rules,
-    maintenance, seasons, notes, imports, etc).
+    selected database's content (aircraft, rules, maintenance, seasons, notes...).
 
-    - admin: always allowed.
-    - mod: allowed only when NOT on the default/master database (i.e. on a
-      demo database, mod gets full admin-equivalent content permissions).
+    - admin / semi_admin: always allowed (sector edits on LIVE for semi_admin are
+      additionally gated by require_sector_editor / require_sector_creator).
+    - mod: allowed only when NOT on the default/master database.
     - viewer / mod-on-master: denied.
     """
     sess = get_session(request)
     role = sess.get("role") if sess else None
-    if role == "admin":
+    if role in ADMIN_LIKE:
         return
     if role == "mod" and not is_master_db_session(request):
         return
@@ -266,6 +344,7 @@ def me(request: Request):
             "role": sess["role"],
             "db_filename": sess.get("db_filename"),
             "is_master_db": is_master_db_session(request),
+            **get_user_flags(request),
         }
     raise HTTPException(status_code=401, detail="Not authenticated")
 
@@ -384,8 +463,10 @@ def list_users(request: Request, db: Session = Depends(get_master_db)):
 @router.post("/users", response_model=UserOut, status_code=201)
 def create_user(request: Request, payload: UserCreate, db: Session = Depends(get_master_db)):
     require_admin(request)
-    if payload.role not in ("admin", "mod", "viewer"):
-        raise HTTPException(400, "role phải là 'admin', 'mod' hoặc 'viewer'")
+    if payload.role not in ALL_ROLES:
+        raise HTTPException(400, "role phải là 'admin', 'semi_admin', 'mod' hoặc 'viewer'")
+    if payload.role in ADMIN_LIKE:
+        require_true_admin(request)   # semi_admin cannot create admin-level accounts
     existing = db.query(User).filter(User.username == payload.username).first()
     if existing:
         raise HTTPException(400, f"Tên đăng nhập '{payload.username}' đã tồn tại")
@@ -407,8 +488,10 @@ def update_user(request: Request, user_id: int, payload: UserCreate, db: Session
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(404, "Không tìm thấy tài khoản")
-    if payload.role not in ("admin", "mod", "viewer"):
-        raise HTTPException(400, "role phải là 'admin', 'mod' hoặc 'viewer'")
+    if payload.role not in ALL_ROLES:
+        raise HTTPException(400, "role phải là 'admin', 'semi_admin', 'mod' hoặc 'viewer'")
+    if payload.role in ADMIN_LIKE or user.role in ADMIN_LIKE:
+        require_true_admin(request)   # semi_admin cannot touch admin-level accounts
     # Prevent removing the last admin
     if user.role == "admin" and payload.role != "admin":
         admin_count = db.query(User).filter(User.role == "admin").count()
@@ -417,8 +500,37 @@ def update_user(request: Request, user_id: int, payload: UserCreate, db: Session
     user.username = payload.username
     if payload.password and payload.password != "UNCHANGED__placeholder":
         user.password_hash = hash_password(payload.password)
+    role_changed = user.role != payload.role
     user.role = payload.role
+    if role_changed:
+        # Permission checkboxes only make sense for one role each — reset on role change
+        user.can_save = False
+        user.can_edit_live = False
     user.display_name = payload.display_name or payload.username
+    db.commit()
+    db.refresh(user)
+    if role_changed:
+        session_store.remove_sessions_for_user(user.id)   # force re-login with the new role
+    return user
+
+
+@router.patch("/users/{user_id}/flags", response_model=UserOut)
+def update_user_flags(request: Request, user_id: int, payload: UserFlagsUpdate, db: Session = Depends(get_master_db)):
+    """Admin only (NOT semi_admin): tick/untick the per-user permission checkboxes.
+    - can_save: viewer may save the schedule on demo databases (never on LIVE).
+    - can_edit_live: semi_admin may add/edit/delete/change sectors on the LIVE database."""
+    require_true_admin(request)
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(404, "Không tìm thấy tài khoản")
+    if payload.can_save is not None:
+        if user.role != "viewer":
+            raise HTTPException(400, "Quyền 'lưu lịch' chỉ áp dụng cho tài khoản viewer")
+        user.can_save = payload.can_save
+    if payload.can_edit_live is not None:
+        if user.role != "semi_admin":
+            raise HTTPException(400, "Quyền 'sửa chặng bay ở DB LIVE' chỉ áp dụng cho tài khoản semi admin")
+        user.can_edit_live = payload.can_edit_live
     db.commit()
     db.refresh(user)
     return user
@@ -430,6 +542,8 @@ def delete_user(request: Request, user_id: int, db: Session = Depends(get_master
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(404, "Không tìm thấy tài khoản")
+    if user.role in ADMIN_LIKE:
+        require_true_admin(request)   # semi_admin cannot delete admin-level accounts
     # Prevent deleting the last admin
     if user.role == "admin":
         admin_count = db.query(User).filter(User.role == "admin").count()

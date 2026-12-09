@@ -12,6 +12,7 @@ from .models import Base, Airport, BlockTimeRule, TATRule, Registration, User, R
 from .routers import aircraft, sectors, rules, export, auth as auth_router
 from .routers import seasons as seasons_router, maintenance as maintenance_router, audit as audit_router
 from .routers import notes as notes_router
+from .routers import tools as tools_router
 from .routers.auth import is_authenticated, ensure_admin_user, ensure_default_database
 
 NUM_DEMO_DATABASES = 10
@@ -454,6 +455,14 @@ def _migrate_db():
         except Exception:
             pass  # Column already exists
 
+        # Per-user permission flags (viewer "can save" / semi_admin "can edit LIVE sectors")
+        for _col in ("can_save", "can_edit_live"):
+            try:
+                conn.execute(text(f"ALTER TABLE users ADD COLUMN {_col} BOOLEAN NOT NULL DEFAULT 0"))
+                conn.commit()
+            except Exception:
+                pass  # Column already exists
+
         # Add default_svc column to registrations table (default service class)
         try:
             conn.execute(text("ALTER TABLE registrations ADD COLUMN default_svc VARCHAR(20) DEFAULT 'J'"))
@@ -508,6 +517,7 @@ app.include_router(seasons_router.router,     prefix="/api/seasons",     tags=["
 app.include_router(maintenance_router.router, prefix="/api/maintenance",  tags=["maintenance"])
 app.include_router(audit_router.router,       prefix="/api/audit",       tags=["audit"])
 app.include_router(notes_router.router,       prefix="/api/notes",       tags=["notes"])
+app.include_router(tools_router.router,       prefix="/api/tools",       tags=["tools"])
 
 
 @app.get("/login")

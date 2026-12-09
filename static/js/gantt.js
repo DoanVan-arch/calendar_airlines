@@ -1,5 +1,6 @@
 /* gantt.js – Renders the Gantt chart and handles drag-and-drop */
 
+let AUTO_PURGE_ON = true;     // per-DB switch: cancelled sectors auto-deleted after 24h (set by app.js)
 let DAYS_SHOWN  = 7;         // default number of days rendered in the infinite ruler
 const MINUTES_PER_DAY = 1440;
 function MINUTES_TOTAL() { return DAYS_SHOWN * MINUTES_PER_DAY; }  // computed dynamically
@@ -599,7 +600,9 @@ class GanttChart {
     lbl.innerHTML = `
       <span class="ac-reg">⊗ HUỶ</span>
       <span class="ac-sub">${cancelled.length} chuyến</span>
-      <span class="ac-bh" title="Chặng bị huỷ nằm ở đây 24h để có thể khôi phục, sau đó tự động xoá vĩnh viễn">chờ xoá 24h</span>`;
+      ${AUTO_PURGE_ON
+        ? '<span class="ac-bh" title="Chặng bị huỷ nằm ở đây 24h để có thể khôi phục, sau đó tự động xoá vĩnh viễn">chờ xoá 24h</span>'
+        : '<span class="ac-bh" title="Chế độ tự xoá sau 24h đang TẮT: chặng huỷ được giữ lại đến khi bạn xoá thủ công">không tự xoá</span>'}`;
     this.$labelCol.appendChild(lbl);
 
     const row = document.createElement("div");
@@ -856,7 +859,7 @@ class GanttChart {
 
     // Cancelled sectors: show remaining time before automatic permanent deletion
     let cancelRemainStr = "";
-    if (sector.status === "cancelled" && sector.cancelled_at) {
+    if (sector.status === "cancelled" && sector.cancelled_at && AUTO_PURGE_ON) {
       const raw = String(sector.cancelled_at);
       const cAt = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(raw) ? raw : raw + "Z").getTime();
       const remainMin = Math.max(0, Math.round((cAt + 24 * 3600 * 1000 - Date.now()) / 60000));
