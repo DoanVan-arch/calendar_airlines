@@ -2372,18 +2372,16 @@ function handleSectorRightClick(sector, x, y) {
   cm.style.top  = "-9999px";
 
   doc("cmEdit").classList.remove("hidden");
+  doc("cmDelete").classList.remove("hidden");
   if (sector.status === "cancelled") {
     doc("cmCancel").classList.add("hidden");
     doc("cmRestore").classList.remove("hidden");
-    doc("cmDelete").classList.remove("hidden");
     doc("cmDelete").innerHTML = `<i class="fas fa-trash"></i> Xoá vĩnh viễn`;
   } else {
-    // Active sector: "Huỷ chuyến" moves it to the HUỶ row (restorable for 24h);
-    // permanent delete is only offered from the HUỶ row.
     doc("cmCancel").classList.remove("hidden");
     doc("cmCancel").innerHTML = `<i class="fas fa-ban"></i> Huỷ chuyến (vào dòng HUỶ)`;
     doc("cmRestore").classList.add("hidden");
-    doc("cmDelete").classList.add("hidden");
+    doc("cmDelete").innerHTML = `<i class="fas fa-trash"></i> Xoá`;
   }
 
   // Position: prefer below-right, but flip if near edge
@@ -3203,15 +3201,18 @@ async function clearDatabasePassword(id) {
 // ─── Optimized: move flights out of a maintenance window ─────────────────────
 let _optLast = null;   // last result {moved, unresolved, errors} (for the warning modal / Excel)
 
-/** "2h30" | "7h" | "02:30" | "7" | "0230" → "HH:MM" (or null) */
+/** Strict "HH:MM" (e.g. 07:00, 7:05) → "HH:MM", otherwise null */
 function parseHM(v) {
-  const t = String(v || "").trim().toLowerCase().replace(/\s+/g, "");
-  let m = t.match(/^(\d{1,2})(?:[h:.](\d{1,2})?)?$/);
-  if (!m) { m = t.match(/^(\d{1,2})(\d{2})$/); }
-  if (!m) return null;
-  const h = parseInt(m[1], 10), mi = m[2] ? parseInt(m[2], 10) : 0;
-  if (h > 23 || mi > 59) return null;
-  return `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}`;
+  const m = String(v || "").trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+  return m ? `${m[1].padStart(2, "0")}:${m[2]}` : null;
+}
+
+/** Auto-insert ":" while typing digits (0700 → 07:00) */
+function _hmAutoFormat(inp) {
+  inp.addEventListener("input", () => {
+    let d = inp.value.replace(/[^\d]/g, "").slice(0, 4);
+    inp.value = d.length > 2 ? d.slice(0, 2) + ":" + d.slice(2) : d;
+  });
 }
 
 function optAddRow(pre) {
@@ -3220,11 +3221,12 @@ function optAddRow(pre) {
   const opts = state.aircraft.map(a => `<option value="${_escHtml(a.registration)}">${_escHtml(a.registration)}</option>`).join("");
   tr.innerHTML = `
     <td><select class="opt-reg" style="min-width:130px;">${opts}</select></td>
-    <td><input type="text" class="opt-from" placeholder="2h30" style="width:90px;" /></td>
-    <td><input type="text" class="opt-to" placeholder="7h" style="width:90px;" /></td>
+    <td><input type="text" class="opt-from" placeholder="hh:mm" maxlength="5" inputmode="numeric" style="width:90px;" /></td>
+    <td><input type="text" class="opt-to" placeholder="hh:mm" maxlength="5" inputmode="numeric" style="width:90px;" /></td>
     <td><input type="date" class="opt-date" /></td>
     <td><button class="btn btn-danger btn-sm" title="Xoá dòng"><i class="fas fa-trash"></i></button></td>`;
   tr.querySelector("button").addEventListener("click", () => tr.remove());
+  _hmAutoFormat(tr.querySelector(".opt-from")); _hmAutoFormat(tr.querySelector(".opt-to"));
   tbody.appendChild(tr);
   tr.querySelector(".opt-date").value = (pre && pre.date) || state.currentDate;
   if (pre && pre.reg) tr.querySelector(".opt-reg").value = pre.reg;
@@ -3246,7 +3248,7 @@ async function applyOptimize() {
     const st = parseHM(tr.querySelector(".opt-from").value);
     const en = parseHM(tr.querySelector(".opt-to").value);
     const date = tr.querySelector(".opt-date").value;
-    if (!reg || !st || !en || !date) { alert("Mỗi dòng cần: tàu bay, giờ bắt đầu, giờ kết thúc (VD 2h30, 7h) và ngày."); return; }
+    if (!reg || !st || !en || !date) { alert("Mỗi dòng cần: tàu bay, giờ bắt đầu, giờ kết thúc (định dạng hh:mm, VD 07:00) và ngày."); return; }
     items.push({ registration: reg, start_time: st, end_time: en, date });
   }
   if (items.length === 0) { alert("Chưa có dòng bảo trì nào."); return; }
@@ -4763,7 +4765,8 @@ function bindContextMenu() {
     const targets = (selectedIds.length > 1 && selectedIds.includes(_ctxSector.id))
       ? pool.filter(s => selectedIds.includes(s.id))
       : [_ctxSector];
-    await deleteOrCancelSectors(targets);
+    await permanentDeleteSectors(targets);
+    gantt._clearSelection();
   });
 }
 
@@ -4785,16 +4788,25 @@ async function deleteOrCancelSectors(targets) {
     showToast(`Đã chuyển ${active.length} chặng vào dòng HUỶ` + (state.autoPurge ? " (tự xoá sau 24h nếu không khôi phục)" : ""), "info");
   }
   if (cancelled.length === 0) return;
+  await permanentDeleteSectors(cancelled);
+}
 
-  const label = cancelled.length > 1
-    ? `${cancelled.length} chặng trong dòng HUỶ`
-    : `${cancelled[0].origin}→${cancelled[0].destination} (dòng HUỶ)`;
-  const ok = await showConfirm(`Xoá VĨNH VIỄN ${label}? Không thể khôi phục từ dòng HUỶ nữa (vẫn có thể Undo ngay sau đó).`, "Xoá vĩnh viễn");
+/** Permanently delete the given sectors (active OR cancelled) after a confirmation. Undo-able. */
+async function permanentDeleteSectors(list) {
+  if (!requireSectorEdit()) return;
+  if (!list || list.length === 0) return;
+  const inCancelRow = list.every(s => s.status === "cancelled");
+  const label = list.length > 1
+    ? `${list.length} chặng đã chọn`
+    : `${list[0].origin}→${list[0].destination} ${list[0].flight_date}`;
+  const ok = await showConfirm(
+    `Xoá VĨNH VIỄN ${label}?` + (inCancelRow ? " Không thể khôi phục từ dòng HUỶ nữa" : " Chặng sẽ biến mất ngay, không qua dòng HUỶ") + " (vẫn có thể Undo ngay sau đó).",
+    "Xoá vĩnh viễn");
   if (!ok) return;
-  const deletedCopy = cancelled.map(s => ({ ...s }));
-  for (const s of cancelled) await API.deleteSector(s.id).catch(() => {});
+  const deletedCopy = list.map(s => ({ ...s }));
+  for (const s of list) await API.deleteSector(s.id).catch(() => {});
   history.push({
-    label: `Xoá vĩnh viễn ${cancelled.length} chặng`,
+    label: `Xoá vĩnh viễn ${list.length} chặng`,
     undo: async () => {
       for (const s of deletedCopy) {
         await API.createSector({ aircraft_id: s.aircraft_id, flight_date: s.flight_date,
@@ -4807,7 +4819,7 @@ async function deleteOrCancelSectors(targets) {
       const pool = state.allSectors || [];
       for (const s of deletedCopy) {
         const m = pool.find(x => x.aircraft_id === s.aircraft_id && x.flight_date === s.flight_date &&
-          x.origin === s.origin && x.destination === s.destination && x.dep_utc === s.dep_utc && x.status === "cancelled");
+          x.origin === s.origin && x.destination === s.destination && x.dep_utc === s.dep_utc && x.status === s.status);
         if (m) await API.deleteSector(m.id).catch(() => {});
       }
       await refreshGantt();

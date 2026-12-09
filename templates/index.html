@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PikA - Pickleball Airways</title>
-  <link rel="stylesheet" href="/static/css/style.css?v=96" />
+  <link rel="stylesheet" href="/static/css/style.css?v=97" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" crossorigin="anonymous" />
 </head>
 <body>
@@ -534,7 +534,7 @@
         <div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap;">
           <button class="btn btn-secondary btn-sm" id="btnOptAddRow"><i class="fas fa-plus"></i> Thêm dòng</button>
           <button class="btn btn-primary btn-sm" id="btnOptApply"><i class="fas fa-bolt"></i> Áp dụng</button>
-          <span class="hint-text">Giờ nhập dạng <code>2h30</code>, <code>7h</code> hoặc <code>02:30</code>. Khoảng qua nửa đêm (VD 22h → 3h) được hiểu là sang ngày hôm sau.</span>
+          <span class="hint-text">Giờ nhập dạng <code>hh:mm</code> (VD <code>07:00</code>, <code>02:30</code>). Khoảng qua nửa đêm (VD 22h → 3h) được hiểu là sang ngày hôm sau.</span>
         </div>
         <div id="optResult" class="hint-text" style="margin-top:8px;"></div>
       </div>
@@ -949,7 +949,7 @@
         </ul>
         <h4>Optimized — chuyển chặng khi tàu bảo trì (Quy tắc → tab Optimized)</h4>
         <ol>
-          <li>Thêm dòng cho mỗi tàu cần bảo trì: <b>tàu bay</b>, <b>từ giờ</b>, <b>đến giờ</b> (UTC, nhập <code>2h30</code>, <code>7h</code> hoặc <code>02:30</code>) và <b>ngày</b>. Khung giờ qua nửa đêm (22h → 3h) được hiểu là sang ngày hôm sau.</li>
+          <li>Thêm dòng cho mỗi tàu cần bảo trì: <b>tàu bay</b>, <b>từ giờ</b>, <b>đến giờ</b> (UTC, định dạng <code>hh:mm</code>, VD <code>07:00</code>) và <b>ngày</b>. Khung giờ qua nửa đêm (22h → 3h) được hiểu là sang ngày hôm sau.</li>
           <li>Bấm <b>Áp dụng</b>: các chặng của tàu đó nằm trong khung giờ được gom thành một chuỗi (VD CXR-HAN, HAN-CXR) rồi chuyển <b>nguyên chuỗi</b> sang một tàu khác thoả <b>cả hai</b> điều kiện:
             (1) không có chặng nào trùng giờ và vẫn đủ <b>TAT</b> trước/sau chuỗi (theo quy tắc TAT của sân bay);
             (2) chặng ngay trước <b>hạ cánh</b> đúng sân bay cất cánh đầu chuỗi, và chặng ngay sau <b>cất cánh</b> đúng sân bay hạ cánh cuối chuỗi.</li>
@@ -1020,7 +1020,7 @@
           <li><b>Trong 24 giờ</b> kể từ lúc huỷ, có thể <b>Khôi phục</b> (chuột phải → Khôi phục). Nếu giờ bay đã bị chặng khác chiếm, hệ thống sẽ báo trùng giờ.</li>
           <li><b>Sau 24 giờ</b> không khôi phục, chặng sẽ được <b>tự động xoá vĩnh viễn</b> (ghi lịch sử "Tự xoá (24h)", người thực hiện "system").</li>
           <li><b>Nút "Tự xoá HUỶ 24h: BẬT/TẮT"</b> trên thanh công cụ bật/tắt chế độ tự xoá cho <b>database đang chọn</b>. Khi TẮT, chặng ở dòng HUỶ được giữ mãi cho đến khi bạn xoá thủ công; khi BẬT lại, thời gian 24h được đếm lại từ lúc bật.</li>
-          <li>Muốn xoá ngay: chuột phải chặng trong hàng HUỶ → <b>Xoá vĩnh viễn</b> (hoặc chọn rồi nhấn <kbd>Delete</kbd>).</li>
+          <li>Muốn xoá ngay: chuột phải chặng → <b>Xoá</b> (nằm dưới "Huỷ chuyến"; xoá vĩnh viễn ngay, không qua dòng HUỶ, có hỏi xác nhận và Undo được). Với chặng đã ở dòng HUỶ, mục này là <b>Xoá vĩnh viễn</b>.</li>
         </ol>
         <p class="hint-text">Chặng trong hàng HUỶ không được tính vào cảnh báo, Timetable hay Báo cáo. Mọi bước đều có thể Undo bằng <kbd>Ctrl+Z</kbd> ngay sau khi thao tác.</p>
         <h3>Lịch sử thay đổi</h3>
@@ -1919,10 +1919,10 @@
 </div>
 
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
-<script src="/static/js/api.js?v=96"></script>
-<script src="/static/js/history.js?v=96"></script>
-<script src="/static/js/gantt.js?v=96"></script>
-<script src="/static/js/app.js?v=96"></script>
+<script src="/static/js/api.js?v=97"></script>
+<script src="/static/js/history.js?v=97"></script>
+<script src="/static/js/gantt.js?v=97"></script>
+<script src="/static/js/app.js?v=97"></script>
 
 <!-- ── Format Picker Modal (Import / Export) ─────────────────────────── -->
 <div class="modal-overlay hidden" id="formatPickerOverlay">
