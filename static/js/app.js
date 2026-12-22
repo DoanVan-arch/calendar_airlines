@@ -3198,6 +3198,415 @@ async function clearDatabasePassword(id) {
 }
 
 // ─── Service Code management ──────────────────────────────────────────────────
+// ─── Telex / mã điện: parse, compare with schedule, kho mã bay ────────────────
+let _tx = null;          // last compare result
+let _txInput = null;     // {text, year, name} of the last analysis (used to save into the kho)
+let _txFilter = "all";
+const TX_LABEL = { khop: "Khớp", lech: "Lệch", khong_co: "Chưa có" };
+const TX_CELL  = { K: "khớp", L: "lệch", C: "chưa có" };
+
+function openTelexModal() {
+  doc("telexYear").value = (state.currentDate || todayStr()).slice(0, 4);
+  doc("telexFrom").value = "";
+  doc("telexTo").value = "";
+  doc("telexSummary").textContent = "";
+  doc("telexErrors").textContent = "";
+  doc("telexResult").innerHTML = "";
+  doc("telexFilter").classList.add("hidden");
+  doc("telexViews").classList.add("hidden");
+  doc("telexActions").classList.add("hidden");
+  // only mod / admin / semi admin may write to the kho
+  const canStore = isAdminLike() || state.userRole === "mod";
+  doc("telexSave").checked = canStore;
+  doc("telexSave").disabled = !canStore;
+  doc("telexModalOverlay").classList.remove("hidden");
+}
+
+async function runTelexCompare() {
+  const text = doc("telexText").value;
+  const year = parseInt(doc("telexYear").value, 10);
+  if (!text.trim()) { alert("Dán mã điện vào ô nhập trước"); return; }
+  if (!year || year < 2000 || year > 2100) { alert("Nhập năm hợp lệ"); return; }
+  const btn = doc("btnTelexRun");
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/telex/compare", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, year, save: doc("telexSave").checked, name: doc("telexName").value.trim(),
+                             start_date: doc("telexFrom").value || null, end_date: doc("telexTo").value || null }),
+    });
+    const r = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(r.detail || `HTTP ${res.status}`);
+    _tx = r;
+    _txInput = { text, year, name: doc("telexName").value.trim(), start_date: doc("telexFrom").value || null, end_date: doc("telexTo").value || null };
+    if (r.batch_id) showToast("Đã lưu lô mã điện vào kho mã bay", "success");
+    _renderTelex("all", "decode");
+  } catch (e) {
+    alert("Lỗi: " + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function _txDates() {
+  const out = [];
+  if (!_tx || !_tx.date_from) return out;
+  const cur = new Date(_tx.date_from + "T00:00:00"), end = new Date(_tx.date_to + "T00:00:00");
+  while (cur <= end) { out.push(dateToStr(cur)); cur.setDate(cur.getDate() + 1); }
+  return out;
+}
+
+const _MON3 = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+const _ddmon = iso => `${iso.slice(8, 10)}${_MON3[parseInt(iso.slice(5, 7), 10) - 1]}`;
+let _txView = "decode";
+
+/** Does the telex line operate on this date? (period + weekday digits) */
+function _txOperates(l, iso) {
+  if (iso < l.start_date || iso > l.end_date) return false;
+  const w = new Date(iso + "T00:00:00").getDay(); const iw = w === 0 ? 7 : w;
+  return l.dow[iw - 1] !== "0";
+}
+const _dowOf = iso => { const w = new Date(iso + "T00:00:00").getDay(); return w === 0 ? 7 : w; };
+
+function _monthHeader(dates) {
+  // one header cell per month spanning its date columns
+  const MN = ["Th1", "Th2", "Th3", "Th4", "Th5", "Th6", "Th7", "Th8", "Th9", "Th10", "Th11", "Th12"];
+  let html = "", i = 0;
+  while (i < dates.length) {
+    const key = dates[i].slice(0, 7); let j = i;
+    while (j < dates.length && dates[j].slice(0, 7) === key) j++;
+    html += `<th class="tx-month" colspan="${j - i}">${MN[parseInt(key.slice(5), 10) - 1]}/${key.slice(0, 4)}</th>`;
+    i = j;
+  }
+  return html;
+}
+const _dateTh = d => { const w = _dowOf(d); return `<th class="${w >= 6 ? "tx-we" : ""}" title="${d}"><span class="tx-dw">${w}</span><br>${d.slice(8)}</th>`; };
+const _chip = k => k === "D" ? `<span class="tx-pill tx-dep">Cất (DEP)</span>` : `<span class="tx-pill tx-arr">Hạ (ARR)</span>`;
+const _stat = (cls, label, n, tf) => `<div class="tx-card tx-card-${cls}" ${tf ? `data-goto="${tf}"` : ""}><div class="tx-card-n">${n}</div><div class="tx-card-l">${label}</div></div>`;
+
+/** Continuous date columns covering every day that has a result (or the lines' own periods as a fallback) */
+function _dateSpan(lines) {
+  let lo = null, hi = null;
+  const upd = d => { if (!lo || d < lo) lo = d; if (!hi || d > hi) hi = d; };
+  for (const l of lines) for (const d of Object.keys(l.cells || {})) upd(d);
+  if (!lo) for (const l of lines) { upd(l.start_date); upd(l.end_date); }
+  const out = [];
+  if (!lo) return out;
+  const cur = new Date(lo + "T00:00:00"), end = new Date(hi + "T00:00:00");
+  while (cur <= end && out.length < 400) { out.push(dateToStr(cur)); cur.setDate(cur.getDate() + 1); }
+  return out;
+}
+
+function _htmlDecode(lines) {
+  const rows = lines.map((l, i) => `<tr><td class="tx-c">${i + 1}</td><td>${_chip(l.kind)}</td><td class="tx-c">${l.hour}</td>
+      <td class="tx-left tx-fn">${_escHtml(l.flight_number)}</td><td class="tx-c">${_ddmon(l.start_date)}</td><td class="tx-c">${_ddmon(l.end_date)}</td>
+      <td class="tx-c tx-mono">${l.dow}</td><td class="tx-c tx-strong">${l.time_utc.replace(":", "")}</td>
+      <td class="tx-c" title="Mã 6 số trong dòng điện văn">${_escHtml(l.issued)}</td><td class="tx-c tx-mono">${_escHtml(l.mid)}</td><td class="tx-c">${_escHtml(l.svc)}</td>
+      <td class="tx-left tx-mono tx-raw">${_escHtml(l.normalized)}</td></tr>`).join("");
+  return `<table class="tx-matrix tx-decode"><thead><tr><th>STT</th><th>Chiều</th><th>Khung giờ</th><th>Số hiệu</th><th>Từ ngày</th><th>Đến ngày</th><th>DOW</th>
+      <th>Giờ slot</th><th>Tàu</th><th>Chặng/Giờ</th><th>SVC</th><th>Dòng điện văn SCR</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function _htmlSlot(lines, dates) {
+  const rows = lines.map(l => `<tr><td class="tx-c">${_escHtml(l.web_reg || "")}</td><td class="tx-c">${_escHtml(l.web_sector || l.sector_telex || "")}</td>
+      <td class="tx-left tx-fn">${_escHtml(l.flight_number)}</td><td class="tx-c tx-mono">${l.dow}</td><td class="tx-c tx-strong">${l.time_utc.replace(":", "")}</td>
+      ${dates.map(d => _txOperates(l, d) ? `<td class="tx-one">1</td>` : `<td class="tx-zero">0</td>`).join("")}</tr>`).join("");
+  return `<table class="tx-matrix tx-slot"><thead>
+      <tr><th colspan="5" class="tx-corner">Trạng thái slot (1 = có bay)</th>${_monthHeader(dates)}</tr>
+      <tr><th>REG</th><th>Sector</th><th>Flt No</th><th>DOW</th><th>Slot</th>${dates.map(_dateTh).join("")}</tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function _htmlCompare(lines, dates) {
+  if (lines.length === 0) return `<div class="hint-text" style="padding:14px;">Không có dòng nào.</div>`;
+  const rows = lines.map(l => `<tr>
+      <td class="tx-left tx-fn">${_escHtml(l.flight_number)}</td><td>${_chip(l.kind)}</td>
+      <td class="tx-c">${_escHtml(l.paired ? l.orig_code + "→" + l.dest_code : (l.kind === "D" ? "đến " : "từ ") + l.station)}</td><td class="tx-c tx-strong">${l.time_utc}</td>
+      <td class="tx-c tx-mono">${l.dow}</td><td class="tx-c">${_escHtml(l.web_reg || "")}</td><td class="tx-c">${_escHtml(l.web_sector || "")}</td>
+      <td class="tx-c"><span class="tx-badge tx-b-${l.result}">${TX_LABEL[l.result]}</span></td>
+      <td class="tx-c" title="khớp / lệch / chưa có">${l.n_match}/${l.n_mismatch}/${l.n_missing}</td>
+      ${dates.map(d => { const c = (l.cells || {})[d]; return c ? `<td class="tx-${c.s}" ${c.s !== "K" ? `title="${_escHtml(c.t)}"` : ""}>${c.s === "L" ? "lệch" : _escHtml(c.t)}</td>` : "<td></td>"; }).join("")}</tr>`).join("");
+  return `<table class="tx-matrix tx-cmp"><thead>
+      <tr><th colspan="9" class="tx-corner">So sánh với lịch bay trên web</th>${_monthHeader(dates)}</tr>
+      <tr><th>Flt No</th><th>Chiều</th><th>Điểm đến/đi</th><th>Giờ UTC</th><th>DOW</th><th>REG (web)</th><th>Sector (web)</th><th>Kết quả</th><th title="khớp/lệch/chưa có">K/L/C</th>${dates.map(_dateTh).join("")}</tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function _renderTelex(filter, view) {
+  if (filter) _txFilter = filter;
+  if (view) _txView = view;
+  document.querySelectorAll("#telexFilter .help-tab").forEach(b => b.classList.toggle("active", b.dataset.tf === _txFilter));
+  document.querySelectorAll("#telexViews .help-tab").forEach(b => b.classList.toggle("active", b.dataset.tv === _txView));
+  if (!_tx) return;
+  const sm = _tx.summary;
+  doc("telexSummary").innerHTML = `<div class="tx-cards">
+      ${_stat("all", "Tổng số dòng", sm.lines)}${_stat("khop", "Khớp", sm.khop, "khop")}${_stat("lech", "Lệch", sm.lech, "lech")}${_stat("khong_co", "Chưa có", sm.khong_co, "khong_co")}
+      ${sm.errors ? _stat("err", "Không đọc được", sm.errors) : ""}</div>
+    <div class="tx-legend">Khớp = đúng chặng và <b>cùng khung giờ</b> (hiện giờ UTC trên web) · Lệch = <b>rê chuột vào ô để xem nội dung lệch</b> · Chưa có = không có chuyến trên web.
+      Dòng <b>cất</b> ("K " + giờ trước): mã sân bay là <b>điểm đến</b>. Dòng <b>hạ</b> ("K" liền): mã sân bay là <b>điểm cất cánh</b>. Chặng ghi 2 mã khác nhau: mã 1 = cất, mã 2 = hạ.
+      ${(_tx.range && (_tx.range.start || _tx.range.end)) ? `<br>Khoảng ngày so sánh: <b>${_tx.range.start || "…"} → ${_tx.range.end || "…"}</b>` + (sm.skipped ? ` — bỏ qua ${sm.skipped} dòng nằm ngoài khoảng` : "") : ""}</div>`;
+  doc("telexSummary").querySelectorAll("[data-goto]").forEach(el => el.addEventListener("click", () => _renderTelex(el.dataset.goto, "compare")));
+  doc("telexErrors").innerHTML = (_tx.errors || []).slice(0, 8).map(e => `Dòng ${e.line}: ${_escHtml(e.error)} — <code>${_escHtml(e.raw)}</code>`).join("<br>");
+  doc("telexViews").classList.remove("hidden");
+  doc("telexFilter").classList.toggle("hidden", _txView !== "compare");
+  doc("telexActions").classList.remove("hidden");
+  const canStore = isAdminLike() || state.userRole === "mod";
+  doc("btnTelexSaveKho").classList.toggle("hidden", !(canStore && _txInput && !_tx.batch_id));
+  doc("telexSavedBadge").classList.toggle("hidden", !_tx.batch_id);
+
+  const dates = _txDates();
+  const box = doc("telexResult");
+  if (_txView === "decode") box.innerHTML = _htmlDecode(_tx.lines);
+  else if (_txView === "slot") box.innerHTML = _htmlSlot(_tx.lines, dates);
+  else box.innerHTML = _htmlCompare(_tx.lines.filter(l => _txFilter === "all" || l.result === _txFilter), dates);
+}
+
+function _txSheets(only) {
+  const dates = _txDates();
+  const hd = d => { const x = new Date(d + "T00:00:00"); return `${String(x.getDate()).padStart(2, "0")}-Thg${x.getMonth() + 1}`; };
+  const out = [];
+  out.push(["decode", "Giải mã điện", XLSX.utils.json_to_sheet(_tx.lines.map((l, i) => ({
+    "STT": i + 1, "Chiều": l.kind === "D" ? "Cất (DEP)" : "Hạ (ARR)", "Khung giờ": l.hour, "Số hiệu": l.flight_number,
+    "Từ ngày": _ddmon(l.start_date), "Đến ngày": _ddmon(l.end_date), "DOW": l.dow, "Giờ slot": l.time_utc.replace(":", ""),
+    "Tàu": l.issued, "Chặng/Giờ": l.mid, "SVC": l.svc, "Dòng điện văn SCR": l.normalized,
+  })))]);
+  const aoa = [
+    ["DOO", "", "", "", "", ...dates.map(_dowOf)],
+    ["REG", "Sector", "Flt No", "DOW", "Slot", ...dates.map(hd)],
+    ..._tx.lines.map(l => [l.web_reg || "", l.web_sector || l.sector_telex || "", l.flight_number, l.dow, l.time_utc.replace(":", ""),
+                           ...dates.map(d => _txOperates(l, d) ? 1 : 0)]),
+  ];
+  out.push(["slot", "Trạng thái slot", XLSX.utils.aoa_to_sheet(aoa)]);
+  const base = l => ({
+    "DOO": l.dow, "REG (web)": l.web_reg || "", "Sector (web)": l.web_sector || "", "Flt No": l.flight_number,
+    "Chiều": l.kind === "D" ? "Cất" : "Hạ", "Điểm đến/đi": l.paired ? `${l.orig_code}-${l.dest_code}` : (l.kind === "D" ? `đến ${l.station}` : `từ ${l.station}`), "Giờ UTC (mã điện)": l.time_utc,
+    "Từ ngày": l.start_date, "Đến ngày": l.end_date, "SVC": l.svc, "Kết quả": TX_LABEL[l.result],
+    "Số ngày khớp": l.n_match, "Số ngày lệch": l.n_mismatch, "Số ngày chưa có": l.n_missing, "Mã điện": l.raw,
+  });
+  out.push(["compare", "So sánh với web", XLSX.utils.json_to_sheet(_tx.lines.map(l => {
+    const r = base(l);
+    for (const d of dates) r[hd(d)] = l.cells[d] ? l.cells[d].t : "";
+    return r;
+  }))]);
+  for (const [name, key] of [["Khớp", "khop"], ["Lệch", "lech"], ["Chưa có", "khong_co"]]) {
+    const arr = _tx.lines.filter(l => l.result === key).map(l => ({ ...base(l), "Ghi chú lệch": (l.notes || []).join("; ") }));
+    out.push(["compare", name, XLSX.utils.json_to_sheet(arr.length ? arr : [{ "Thông báo": "Không có" }])]);
+  }
+  if ((_tx.errors || []).length) {
+    out.push(["decode", "Không đọc được", XLSX.utils.json_to_sheet(_tx.errors.map(e => ({ "Dòng": e.line, "Nội dung": e.raw, "Lỗi": e.error })))]);
+  }
+  return out.filter(x => !only || x[0] === only);
+}
+
+/** only = "decode" | "slot" | "compare" → just that table; omitted → all tables */
+function downloadTelexExcel(only) {
+  if (!_tx) return;
+  const wb = XLSX.utils.book_new();
+  for (const [, name, ws] of _txSheets(only)) XLSX.utils.book_append_sheet(wb, ws, name);
+  const tag = { decode: "GiaiMa", slot: "Slot", compare: "SoSanh" }[only] || "TatCa";
+  XLSX.writeFile(wb, `MaDien_${tag}_${getCurrentFormattedDate()}.xlsx`);
+}
+
+async function copyTelexTable() {
+  const t = document.querySelector("#telexResult table");
+  if (!t) return;
+  const tsv = [...t.rows].map(r => [...r.cells].map(c => {
+    const txt = c.innerText.replace(/\s+/g, " ").trim();
+    return c.colSpan > 1 ? [txt, ...Array(c.colSpan - 1).fill("")].join("\t") : txt;
+  }).join("\t")).join("\n");
+  try { await navigator.clipboard.writeText(tsv); showToast("Đã sao chép bảng — dán vào Excel/Word", "success"); }
+  catch { alert("Không sao chép được (trình duyệt chặn clipboard)"); }
+}
+
+async function saveTelexToKho() {
+  if (!_txInput) return;
+  const btn = doc("btnTelexSaveKho"); btn.disabled = true;
+  try {
+    const res = await fetch("/api/telex/compare", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: _txInput.text, year: _txInput.year, save: true, name: doc("telexName").value.trim() || _txInput.name,
+                             start_date: _txInput.start_date, end_date: _txInput.end_date }),
+    });
+    const r = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(r.detail || `HTTP ${res.status}`);
+    _tx = r;
+    showToast("Đã lưu lô mã điện và kết quả vào kho mã bay", "success");
+    _renderTelex(null, null);
+  } catch (e) { alert("Lỗi lưu: " + e.message); }
+  finally { btn.disabled = false; }
+}
+
+// ─── Kho mã bay (own window, separate from the telex compare window) ─────────
+let _kho = null;          // {batch, lines} currently opened
+let _khoFilter = "all";
+
+function openKhoModal() {
+  _kho = null; _khoView = "list";
+  doc("khoDetail").classList.add("hidden");
+  doc("khoModalOverlay").classList.remove("hidden");
+  loadKhoList();
+}
+
+async function loadKhoList() {
+  const tb = doc("khoListBody");
+  tb.innerHTML = `<tr><td colspan="10" class="hint-text">Đang tải...</td></tr>`;
+  try {
+    const rows = await fetch("/api/telex/batches").then(r => r.json());
+    if (!rows.length) { tb.innerHTML = `<tr><td colspan="10" class="hint-text" style="text-align:center">Kho đang trống — phân tích mã điện và tick "Lưu vào kho mã bay"</td></tr>`; return; }
+    const canDel = isAdminLike() || state.userRole === "mod";
+    tb.innerHTML = rows.map(b => `<tr data-bid="${b.id}" class="${_kho && _kho.batch.id === b.id ? "tx-sel" : ""}">
+      <td><a href="#" onclick="openKhoBatch(${b.id});return false;">${_escHtml(b.name)}</a></td><td>${new Date(b.created_at).toLocaleString("vi-VN")}</td>
+      <td>${_escHtml(b.username || "")}</td><td>${b.year}</td><td>${(b.range_start || b.range_end) ? `${b.range_start || "…"} → ${b.range_end || "…"}` : "—"}</td>
+      <td>${b.n_lines}</td><td class="tx-res-khop">${b.n_match}</td><td class="tx-res-lech">${b.n_mismatch}</td><td class="tx-res-khong_co">${b.n_missing}</td>
+      <td style="white-space:nowrap"><button class="btn btn-secondary btn-sm" onclick="openKhoBatch(${b.id})">Xem</button>
+        ${canDel ? `<button class="btn btn-danger btn-sm" onclick="deleteTelexBatch(${b.id})">Xoá</button>` : ""}</td></tr>`).join("");
+  } catch (e) {
+    tb.innerHTML = `<tr><td colspan="10" style="color:var(--danger)">Lỗi: ${_escHtml(e.message)}</td></tr>`;
+  }
+}
+
+let _khoView = "list";
+
+function _khoNorm(l) {
+  return { ...l, notes: l.notes ? l.notes.split(" | ") : [], cells: l.cells || {},
+           sector_telex: l.paired ? `${l.orig_code}-${l.dest_code}` : (l.kind === "D" ? `?-${l.station}` : `${l.station}-?`) };
+}
+
+async function openKhoBatch(id) {
+  try {
+    const res = await fetch(`/api/telex/batches/${id}`);
+    const r = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(r.detail || `HTTP ${res.status}`);
+    r.lines = r.lines.map(_khoNorm);
+    _kho = r; _khoFilter = "all";
+    doc("khoSearch").value = "";
+    doc("khoDetail").classList.remove("hidden");
+    document.querySelectorAll("#khoListBody tr").forEach(tr => tr.classList.toggle("tx-sel", tr.dataset.bid == id));
+    _renderKho();
+  } catch (e) { alert("Lỗi: " + e.message); }
+}
+
+function _khoNote(l) {
+  if (l.result === "khop") return "Khớp tất cả các ngày";
+  if (l.result === "khong_co") return "Chưa có trên web";
+  const first = (l.notes[0] || "").replace(/^\d{4}-\d{2}-\d{2}: lệch: /, "");
+  return `${l.n_mismatch} ngày lệch${l.n_missing ? `, ${l.n_missing} chưa có` : ""}: ${first}${l.notes.length > 1 ? ` (+${l.notes.length - 1})` : ""}`;
+}
+
+function _renderKho() {
+  if (!_kho) return;
+  const b = _kho.batch, all = _kho.lines;
+  const cnt = k => all.filter(l => l.result === k).length;
+  doc("khoDetailTitle").innerHTML = `${_escHtml(b.name)} <span class="hint-text">— ${new Date(b.created_at).toLocaleString("vi-VN")} · ${_escHtml(b.username || "")} · năm ${b.year}` +
+    `${(b.range_start || b.range_end) ? ` · so sánh ${b.range_start || "…"} → ${b.range_end || "…"}` : ""}</span>`;
+  doc("khoCards").innerHTML = _stat("all", "Tổng số mã", all.length, "all") + _stat("khop", "Khớp", cnt("khop"), "khop") +
+    _stat("lech", "Lệch", cnt("lech"), "lech") + _stat("khong_co", "Chưa có", cnt("khong_co"), "khong_co");
+  doc("khoCards").querySelectorAll("[data-goto]").forEach(el => el.addEventListener("click", () => { _khoFilter = el.dataset.goto; _renderKho(); }));
+  document.querySelectorAll("#khoFilter .help-tab").forEach(x => x.classList.toggle("active", x.dataset.kf === _khoFilter));
+  document.querySelectorAll("#khoViews .help-tab").forEach(x => x.classList.toggle("active", x.dataset.kv === _khoView));
+
+  const canApply = canEditSectorsHere();
+  const nLech = cnt("lech");
+  doc("btnKhoApplyAll").classList.toggle("hidden", !(canApply && nLech > 0));
+  doc("khoApplyN").textContent = nLech;
+  const showFilter = _khoView === "list" || _khoView === "matrix";
+  doc("khoFilter").classList.toggle("hidden", !showFilter);
+  doc("khoSearch").classList.toggle("hidden", !showFilter);
+  doc("khoCompactWrap").classList.toggle("hidden", _khoView !== "list");
+
+  const q = doc("khoSearch").value.trim().toUpperCase();
+  const match = l => (_khoFilter === "all" || l.result === _khoFilter) &&
+    (!q || l.flight_number.includes(q) || (l.station || "").includes(q) || (l.web_reg || "").toUpperCase().includes(q));
+  const rows = showFilter ? all.filter(match) : all;
+  const box = doc("khoLines");
+  if (_khoView === "decode") { box.innerHTML = _htmlDecode(all); return; }
+  if (_khoView === "slot")   { box.innerHTML = _htmlSlot(all, _dateSpan(all)); return; }
+  if (_khoView === "matrix") {
+    const hasCells = all.some(l => Object.keys(l.cells).length);
+    box.innerHTML = (hasCells ? "" : `<div class="hint-text" style="padding:8px;color:#f59e0b;">Lô này lưu trước khi có ma trận ngày — bấm <b>So sánh lại</b> để tạo.</div>`) +
+      _htmlCompare(rows, _dateSpan(all));
+    return;
+  }
+  // list view
+  if (!rows.length) { box.innerHTML = `<div class="hint-text" style="padding:14px;">Không có mã nào.</div>`; return; }
+  const applyBtn = l => (canApply && l.result === "lech")
+    ? ` <button class="btn btn-warning btn-sm tx-apply" data-apply="${l.id}" title="Sửa các chặng bay trên web cho giống mã điện này">Áp dụng</button>` : "";
+  const noteTitle = l => _escHtml(l.notes.length ? l.notes.join("\n") : _khoNote(l));
+  if (doc("khoCompact").checked) {
+    box.innerHTML = `<table class="tx-matrix tx-kho-compact"><thead><tr><th>Mã điện</th><th>Trạng thái</th><th>Ghi chú</th></tr></thead><tbody>` +
+      rows.map(l => `<tr><td class="tx-left tx-mono tx-raw" style="font-size:12px">${_escHtml(l.raw)}</td>
+        <td class="tx-c" style="white-space:nowrap"><span class="tx-badge tx-b-${l.result}">${TX_LABEL[l.result]}</span>${applyBtn(l)}</td>
+        <td class="tx-left tx-note" title="${noteTitle(l)}">${_escHtml(_khoNote(l))}</td></tr>`).join("") + `</tbody></table>`;
+  } else {
+    box.innerHTML = `<table class="tx-matrix"><thead><tr><th>STT</th><th>Chiều</th><th>Số hiệu</th><th>Từ ngày</th><th>Đến ngày</th><th>DOW</th><th>Giờ UTC</th>
+      <th>Điểm đến/đi</th><th>SVC</th><th>Kết quả</th><th title="khớp/lệch/chưa có">K/L/C</th><th>REG (web)</th><th>Sector (web)</th><th>Ghi chú</th></tr></thead><tbody>` +
+      rows.map(l => `<tr><td class="tx-c">${l.line_no}</td><td>${_chip(l.kind)}</td><td class="tx-left tx-fn">${_escHtml(l.flight_number)}</td>
+        <td class="tx-c">${_ddmon(l.start_date)}</td><td class="tx-c">${_ddmon(l.end_date)}</td><td class="tx-c tx-mono">${l.dow}</td><td class="tx-c tx-strong">${l.time_utc}</td>
+        <td class="tx-c">${_escHtml(l.paired ? l.orig_code + "→" + l.dest_code : (l.kind === "D" ? "đến " : "từ ") + l.station)}</td><td class="tx-c">${_escHtml(l.svc)}</td>
+        <td class="tx-c" style="white-space:nowrap"><span class="tx-badge tx-b-${l.result}">${TX_LABEL[l.result]}</span>${applyBtn(l)}</td>
+        <td class="tx-c">${l.n_match}/${l.n_mismatch}/${l.n_missing}</td><td class="tx-c">${_escHtml(l.web_reg)}</td><td class="tx-c">${_escHtml(l.web_sector)}</td>
+        <td class="tx-left tx-note" title="${noteTitle(l)}">${_escHtml(_khoNote(l))}</td></tr>`).join("") + `</tbody></table>`;
+  }
+}
+
+/** Make the web schedule follow the telex for the mismatching days (one line, or every lệch line) */
+async function applyKho(lineIds) {
+  if (!_kho || !requireSectorEdit()) return;
+  const targets = lineIds ? _kho.lines.filter(l => lineIds.includes(l.id)) : _kho.lines.filter(l => l.result === "lech");
+  if (!targets.length) return;
+  const nDays = targets.reduce((a, l) => a + l.n_mismatch, 0);
+  if (!confirm(`Áp dụng ${targets.length} mã lệch (${nDays} ngày) vào lịch bay trên web?\n\n` +
+               `Giờ cất/hạ, sân bay của các chặng đó sẽ được SỬA cho giống mã điện (giữ nguyên thời gian bay). ` +
+               `Ngày chưa có chuyến trên web không bị đụng tới. Thao tác được ghi vào Lịch sử và không có nút Undo.`)) return;
+  try {
+    const res = await fetch(`/api/telex/batches/${_kho.batch.id}/apply`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(lineIds ? { line_ids: lineIds } : {}),
+    });
+    const r = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(r.detail || `HTTP ${res.status}`);
+    showToast(`Đã cập nhật ${r.updated.length} chặng bay trên web` + (r.failed.length ? `, ${r.failed.length} chặng không áp dụng được` : ""), r.failed.length ? "warn" : "success");
+    if (r.failed.length) alert("Không áp dụng được:\n" + r.failed.slice(0, 15).map(f => `- ${f.flight} ${f.date}: ${f.reason}`).join("\n") + (r.failed.length > 15 ? `\n... và ${r.failed.length - 15} chặng khác` : ""));
+    await openKhoBatch(_kho.batch.id);
+    loadKhoList();
+    refreshView();
+  } catch (e) { alert("Lỗi áp dụng: " + e.message); }
+}
+
+async function recompareKho() {
+  if (!_kho) return;
+  const id = _kho.batch.id;
+  try {
+    const res = await fetch(`/api/telex/batches/${id}/recompare`, { method: "POST" });
+    const r = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(r.detail || `HTTP ${res.status}`);
+    showToast("Đã so sánh lại với lịch bay hiện tại và cập nhật phân loại", "success");
+    await openKhoBatch(id); loadKhoList();
+  } catch (e) { alert("Lỗi: " + e.message); }
+}
+
+function downloadKhoExcel() {
+  if (!_kho) return;
+  const row = l => ({
+    "STT": l.line_no, "Chiều": l.kind === "D" ? "Cất (DEP)" : "Hạ (ARR)", "Số hiệu": l.flight_number, "Từ ngày": l.start_date, "Đến ngày": l.end_date,
+    "DOW": l.dow, "Giờ UTC": l.time_utc, "Điểm đến/đi": l.paired ? `${l.orig_code}-${l.dest_code}` : (l.kind === "D" ? `đến ${l.station}` : `từ ${l.station}`),
+    "SVC": l.svc, "Kết quả": TX_LABEL[l.result], "Ngày khớp": l.n_match, "Ngày lệch": l.n_mismatch, "Ngày chưa có": l.n_missing,
+    "REG (web)": l.web_reg, "Sector (web)": l.web_sector, "Nội dung lệch": l.notes.join("; "), "Mã điện": l.raw,
+  });
+  const wb = XLSX.utils.book_new();
+  const add = (name, arr) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(arr.length ? arr.map(row) : [{ "Thông báo": "Không có" }]), name);
+  add("Tất cả", _kho.lines);
+  add("Khớp", _kho.lines.filter(l => l.result === "khop"));
+  add("Lệch", _kho.lines.filter(l => l.result === "lech"));
+  add("Chưa có", _kho.lines.filter(l => l.result === "khong_co"));
+  XLSX.writeFile(wb, `KhoMaBay_${(_kho.batch.name || "lo").replace(/[^\w\-]+/g, "_")}_${getCurrentFormattedDate()}.xlsx`);
+}
+
+async function deleteTelexBatch(id) {
+  if (!confirm("Xoá lô mã điện này khỏi kho?")) return;
+  const res = await fetch(`/api/telex/batches/${id}`, { method: "DELETE" });
+  if (!res.ok) { const d = await res.json().catch(() => ({})); alert("Lỗi: " + (d.detail || res.status)); return; }
+  if (_kho && _kho.batch.id === id) { _kho = null; doc("khoDetail").classList.add("hidden"); }
+  loadKhoList();
+}
+
 // ─── Optimized: move flights out of a maintenance window ─────────────────────
 let _optLast = null;   // last result {moved, unresolved, errors} (for the warning modal / Excel)
 
@@ -6531,6 +6940,29 @@ function bindUI() {
   });
 
 
+
+  // Kho mã bay
+  const _bKho = doc("btnKho"); if (_bKho) _bKho.addEventListener("click", openKhoModal);
+  const _bKR = doc("btnKhoRecompare"); if (_bKR) _bKR.addEventListener("click", recompareKho);
+  const _bKA = doc("btnKhoApplyAll"); if (_bKA) _bKA.addEventListener("click", () => applyKho(null));
+  document.querySelectorAll("#khoViews .help-tab").forEach(b => b.addEventListener("click", () => { _khoView = b.dataset.kv; _renderKho(); }));
+  const _kCompact = doc("khoCompact"); if (_kCompact) _kCompact.addEventListener("change", _renderKho);
+  const _kLines = doc("khoLines"); if (_kLines) _kLines.addEventListener("click", e => {
+    const btn = e.target.closest("[data-apply]"); if (btn) applyKho([parseInt(btn.dataset.apply, 10)]);
+  });
+  const _bKX = doc("btnKhoExcel"); if (_bKX) _bKX.addEventListener("click", downloadKhoExcel);
+  document.querySelectorAll("#khoFilter .help-tab").forEach(b => b.addEventListener("click", () => { _khoFilter = b.dataset.kf; _renderKho(); }));
+  const _kSearch = doc("khoSearch"); if (_kSearch) _kSearch.addEventListener("input", _renderKho);
+
+  // Telex
+  const _bTx = doc("btnTelex"); if (_bTx) _bTx.addEventListener("click", openTelexModal);
+  const _bTxRun = doc("btnTelexRun"); if (_bTxRun) _bTxRun.addEventListener("click", runTelexCompare);
+  const _bTxXls = doc("btnTelexExcel"); if (_bTxXls) _bTxXls.addEventListener("click", () => downloadTelexExcel());
+  const _bTxXlsV = doc("btnTelexExcelView"); if (_bTxXlsV) _bTxXlsV.addEventListener("click", () => downloadTelexExcel(_txView));
+  const _bTxCopy = doc("btnTelexCopy"); if (_bTxCopy) _bTxCopy.addEventListener("click", copyTelexTable);
+  const _bTxSave = doc("btnTelexSaveKho"); if (_bTxSave) _bTxSave.addEventListener("click", saveTelexToKho);
+  document.querySelectorAll("#telexFilter .help-tab").forEach(b => b.addEventListener("click", () => _renderTelex(b.dataset.tf, null)));
+  document.querySelectorAll("#telexViews .help-tab").forEach(b => b.addEventListener("click", () => _renderTelex(null, b.dataset.tv)));
 
   // Optimized + Compare
   const _bOptAdd = doc("btnOptAddRow"); if (_bOptAdd) _bOptAdd.addEventListener("click", () => optAddRow());

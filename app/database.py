@@ -93,6 +93,19 @@ def create_database_file(filename: str) -> None:
             conn.commit()
         except Exception:
             pass  # column already exists
+        for _col, _typ in (("notes", "TEXT"), ("web_reg", "VARCHAR(20)"), ("web_sector", "VARCHAR(20)"),
+                           ("orig_code", "VARCHAR(5)"), ("dest_code", "VARCHAR(5)"), ("paired", "BOOLEAN DEFAULT 0"), ("cells", "TEXT")):
+            try:
+                conn.execute(text(f"ALTER TABLE telex_lines ADD COLUMN {_col} {_typ}"))
+                conn.commit()
+            except Exception:
+                pass  # column already exists / table not created yet
+        for _col in ("range_start", "range_end"):
+            try:
+                conn.execute(text(f"ALTER TABLE telex_batches ADD COLUMN {_col} VARCHAR(10)"))
+                conn.commit()
+            except Exception:
+                pass  # column already exists / table not created yet
         for _col in ("can_save", "can_edit_live"):
             try:
                 conn.execute(text(f"ALTER TABLE users ADD COLUMN {_col} BOOLEAN NOT NULL DEFAULT 0"))

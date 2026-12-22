@@ -248,11 +248,13 @@ def export_timetable(params: TimetableExportParams, db: Session = Depends(get_db
         return {"mode": "daily", "timezone": params.timezone, "rows": daily_rows}
 
     # GROUP mode – group by (origin, destination, dep_display [UTC hour:min key])
-    grouped: dict = defaultdict(lambda: {"dates": [], "aircraft": set(), "dows": set(), "total_seats": 0, "min_line_order": 9999})
+    grouped: dict = defaultdict(lambda: {"dates": [], "aircraft": set(), "dows": set(), "fns": set(), "total_seats": 0, "min_line_order": 9999})
     for r in rows:
         key = f"{r['origin']}-{r['destination']}|{r['dep_utc']}|{r['arr_utc']}|{r.get('service_code') or 'J'}"
         grouped[key]["dates"].append(r["flight_date"])
         grouped[key]["aircraft"].add(r["aircraft_reg"])
+        if r.get("flight_number"):
+            grouped[key]["fns"].add(r["flight_number"])
         grouped[key]["dows"].add(int(r["day_of_week"]))
         grouped[key]["total_seats"] += r["seats"]
         grouped[key]["min_line_order"] = min(grouped[key]["min_line_order"], r.get("line_order", 0))
@@ -292,6 +294,8 @@ def export_timetable(params: TimetableExportParams, db: Session = Depends(get_db
             "date_range": compress_dates(grp["dates"]),
             "flight_count": len(grp["dates"]),
             "aircraft": sorted(grp["aircraft"]),
+            # Flight number(s) of the grouped flights (previously dropped in group mode)
+            "flight_number": ", ".join(sorted(grp["fns"])),
             "day_of_week": day_str,
             "timezone": params.timezone,
             "total_seats": grp["total_seats"],

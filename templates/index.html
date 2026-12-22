@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PikA - Pickleball Airways</title>
-  <link rel="stylesheet" href="/static/css/style.css?v=97" />
+  <link rel="stylesheet" href="/static/css/style.css?v=103" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" crossorigin="anonymous" />
 </head>
 <body>
@@ -71,6 +71,8 @@
   <button class="btn btn-secondary" id="btnExport"><i class="fas fa-file-export"></i> Xuất TT</button>
   <button class="btn btn-secondary" id="btnImportFile"><i class="fas fa-file-import"></i> Import</button>
   <button class="btn btn-secondary" id="btnSaveFile"><i class="fas fa-save"></i> Lưu lịch</button>
+  <button class="btn btn-secondary" id="btnTelex" title="Đọc mã điện (K VU... ), so sánh với lịch bay trên web: khớp / lệch / không có, lưu vào kho mã bay"><i class="fas fa-satellite-dish"></i> Mã điện</button>
+  <button class="btn btn-secondary" id="btnKho" title="Kho mã bay: các lô mã điện đã lưu, phân loại khớp / lệch / chưa có"><i class="fas fa-database"></i> Kho mã bay</button>
   <button class="btn btn-secondary" id="btnCompare" title="So sánh lịch bay hiện tại với một file đã lưu (Excel/JSON): chặng không có, bị mất, bị chỉnh sửa"><i class="fas fa-code-compare"></i> So sánh lịch</button>
   <button class="btn btn-warning" id="btnOptWarn" style="display:none" title="Cảnh báo Optimized chưa xử lý"><i class="fas fa-exclamation-triangle"></i> Optimized: <b id="optWarnCount">0</b></button>
   <button class="btn btn-secondary" id="btnSaveAll" style="display:none" title="Admin: lưu lịch của TẤT CẢ database (1 file ZIP, mỗi DB một file Excel)"><i class="fas fa-database"></i> Lưu toàn bộ</button>
@@ -957,6 +959,19 @@
           <li>Chuỗi nào không có tàu phù hợp thì <b>giữ nguyên</b> và hiện bảng cảnh báo kèm lý do: bấm <b>Tải Excel</b> để lưu danh sách, <b>Ẩn tạm để chỉnh sửa</b> để đóng (nút cam <b>Optimized: N</b> trên thanh công cụ mở lại), hoặc <b>Xoá cảnh báo</b>.</li>
           <li>Thao tác có thể Undo bằng <kbd>Ctrl+Z</kbd> và được ghi vào Lịch sử (hành động "Tối ưu bảo trì"). Chỉ tài khoản được sửa chặng ở database đang chọn mới dùng được.</li>
         </ol>
+        <h4>Mã điện (Telex) — đọc &amp; so sánh với lịch bay</h4>
+        <ol>
+          <li>Bấm <b>Mã điện</b>, dán các dòng mã điện, nhập <b>năm</b> của khoảng ngày rồi bấm <b>Phân tích &amp; so sánh</b>.</li>
+          <li>Mỗi dòng là 1 lần <b>cất</b> ("K" + cách, VD <code>K VU8515 01JAN08JAN 0000500 230321 1025MFMMFM C</code>: cất 10:25, <b>MFM là điểm đến</b>) hoặc 1 lần <b>hạ</b> ("K" liền, VD <code>KVU1280 17FEB27MAR 0200000 230321 DLIDLI1150 J</code>: hạ 11:50, <b>DLI là điểm cất cánh</b>):
+            số hiệu, khoảng ngày, ngày bay trong tuần (1=Thứ 2 … 7=CN; 0 = không bay), ngày phát hành, giờ UTC + sân bay, loại hình bay.</li>
+          <li>Hệ thống so từng ngày với các chặng <b>đang bay</b> trên web theo <b>số hiệu, ngày, sân bay, giờ</b>: <b>khớp</b> (đúng hết), <b>lệch</b> (có chuyến nhưng khác giờ/sân bay, kèm số phút lệch) hoặc <b>chưa có</b>. Một dòng được xếp <b>Khớp</b> khi mọi ngày khớp, <b>Không có</b> khi không ngày nào có trên web, còn lại là <b>Lệch</b>.</li>
+          <li>Sau khi phân tích có 3 bảng: <b>1. Giải mã điện</b>, <b>2. Trạng thái slot</b> (0/1 theo ngày), <b>3. So sánh với web</b>. So sánh chỉ cần <b>cùng khung giờ</b>: khớp thì hiện giờ UTC trên web, lệch thì ghi rõ nội dung lệch. Với một chặng ghi đủ hai mã sân bay khác nhau (VD <code>0130SGNHAN</code>), mã <b>thứ nhất là cất</b>, mã <b>thứ hai là hạ</b> và phải khớp đúng chặng trên web. Có thể chọn <b>khoảng ngày so sánh</b> để chỉ so các ngày trong khoảng đó.</li>
+          <li>Mỗi bảng có thể <b>Tải Excel bảng này</b>, <b>Excel tất cả</b>, <b>Sao chép</b> (dán vào Excel/Word) hoặc <b>Lưu vào kho</b> để mở lại sau.</li>
+          <li>Ô tích <b>Lưu vào kho mã bay</b> lưu lô vào <b>Kho mã bay</b> (nút riêng trên thanh công cụ): kho giữ từng mã kèm phân loại <b>khớp / lệch / chưa có</b> và nội dung lệch; có thể lọc, so sánh lại với lịch mới, tải Excel hoặc xoá. Các nút <b>Excel</b> trong cửa sổ Mã điện xuất bảng ngày × dòng (khớp / lệch / chưa có) cùng các sheet Khớp, Lệch, Chưa có.</li>
+          <li>Trong <b>Kho mã bay</b>, mỗi lô có 4 góc nhìn ngay trong cửa sổ kho: <b>Danh sách mã</b> (chế độ gọn chỉ 3 cột: mã điện, trạng thái, ghi chú), <b>Giải mã điện</b>, <b>Trạng thái slot</b> và <b>Ma trận ngày</b>.
+            Với mã <b>lệch</b> có nút <b>Áp dụng</b> (từng dòng) và <b>Áp dụng tất cả lệch</b>: lịch bay trên web được sửa cho giống mã điện — dòng cất: đổi giờ cất (giữ thời gian bay) và điểm đến; dòng hạ: đổi giờ hạ (giữ thời gian bay) và điểm cất cánh; chặng ghi 2 mã: đổi cả điểm đi và điểm đến.
+            Ngày chưa có chuyến trên web không bị đụng tới; chặng nào sau khi sửa bị trùng giờ với chặng khác của cùng tàu sẽ được bỏ qua và báo lại. Cần quyền sửa chặng bay ở database đang chọn; thao tác ghi vào Lịch sử, không có Undo.</li>
+        </ol>
         <h4>So sánh lịch với file đã lưu</h4>
         <ol>
           <li>Bấm <b>So sánh lịch</b> (thanh công cụ) → chọn file lịch cũ đã lưu bằng <b>Lưu lịch</b> (Excel hoặc JSON); có thể giới hạn khoảng ngày.</li>
@@ -1137,6 +1152,108 @@
       <button class="btn btn-secondary" data-close="compareModalOverlay">Đóng</button>
       <button class="btn btn-success hidden" id="btnCompareExcel"><i class="fas fa-file-excel"></i> Tải kết quả Excel</button>
     </div>
+  </div>
+</div>
+
+<!-- Kho mã bay modal (separate from the telex compare modal) -->
+<div class="modal-overlay hidden" id="khoModalOverlay">
+  <div class="modal modal-lg" style="max-width:1150px;">
+    <div class="modal-header">
+      <h2><i class="fas fa-database"></i> Kho mã bay</h2>
+      <button class="close-btn" data-close="khoModalOverlay"><i class="fas fa-times"></i></button>
+    </div>
+    <div class="modal-body">
+      <div class="hint-text" style="margin-bottom:6px;">Các lô mã điện đã lưu cùng phân loại từng mã: <b class="tx-res-khop">khớp</b>, <b class="tx-res-lech">lệch</b>, <b class="tx-res-khong_co">chưa có</b>. Chọn một lô để xem chi tiết.</div>
+      <div style="overflow:auto;max-height:200px;border:1px solid var(--border);border-radius:8px;">
+        <table class="data-table">
+          <thead><tr><th>Tên lô</th><th>Ngày lưu</th><th>Người lưu</th><th>Năm</th><th>Khoảng ngày</th><th>Số mã</th><th>Khớp</th><th>Lệch</th><th>Chưa có</th><th></th></tr></thead>
+          <tbody id="khoListBody"></tbody>
+        </table>
+      </div>
+      <div id="khoDetail" class="hidden" style="margin-top:12px;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <b id="khoDetailTitle"></b>
+          <span style="flex:1"></span>
+          <button class="btn btn-warning btn-sm hidden" id="btnKhoApplyAll" title="Sửa các chặng bay trên web cho giống mã điện (tất cả các mã lệch)"><i class="fas fa-magic"></i> Áp dụng tất cả lệch (<span id="khoApplyN">0</span>)</button>
+          <button class="btn btn-secondary btn-sm" id="btnKhoRecompare" title="So sánh lại lô với lịch bay hiện tại và cập nhật phân loại"><i class="fas fa-sync-alt"></i> So sánh lại</button>
+          <button class="btn btn-success btn-sm" id="btnKhoExcel"><i class="fas fa-file-excel"></i> Tải Excel</button>
+        </div>
+        <div id="khoCards" class="tx-cards" style="margin-top:8px;"></div>
+        <div id="khoViews" style="margin-top:8px;">
+          <button class="help-tab active" data-kv="list">Danh sách mã</button>
+          <button class="help-tab" data-kv="decode">Giải mã điện</button>
+          <button class="help-tab" data-kv="slot">Trạng thái slot</button>
+          <button class="help-tab" data-kv="matrix">Ma trận ngày</button>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px;">
+          <span id="khoFilter">
+            <button class="help-tab active" data-kf="all">Tất cả</button>
+            <button class="help-tab" data-kf="khop">Khớp</button>
+            <button class="help-tab" data-kf="lech">Lệch</button>
+            <button class="help-tab" data-kf="khong_co">Chưa có</button>
+          </span>
+          <input type="text" id="khoSearch" placeholder="Tìm số hiệu / sân bay..." style="width:200px;" />
+          <label class="checkbox-label" id="khoCompactWrap"><input type="checkbox" id="khoCompact" checked /> Chế độ gọn (3 cột)</label>
+        </div>
+        <div id="khoLines" class="tx-wrap" style="max-height:430px;"></div>
+      </div>
+    </div>
+    <div class="modal-footer"><button class="btn btn-secondary" data-close="khoModalOverlay">Đóng</button></div>
+  </div>
+</div>
+
+<!-- Telex / mã điện modal -->
+<div class="modal-overlay hidden" id="telexModalOverlay">
+  <div class="modal modal-lg" style="max-width:1200px;">
+    <div class="modal-header">
+      <h2><i class="fas fa-satellite-dish"></i> Mã điện — so sánh với lịch bay</h2>
+      <button class="close-btn" data-close="telexModalOverlay"><i class="fas fa-times"></i></button>
+    </div>
+    <div class="modal-body">
+      <div id="txPaneCompare">
+        <div class="form-group">
+          <label>Dán mã điện (mỗi dòng 1 chặng) <span class="required">*</span></label>
+          <textarea id="telexText" rows="8" spellcheck="false" style="width:100%;font-family:Consolas,monospace;font-size:12px;"
+            placeholder="K VU9281 22JAN20FEB 0204560 230321 0030DLIDLI J&#10;KVU202 19DEC27MAR 1030560 230321 DADDAD0250 J"></textarea>
+          <div class="hint-text">"K" + cách (giờ trước): <b>cất cánh</b> lúc giờ đó, mã sân bay là <b>điểm đến</b> (VD <code>1025MFMMFM</code> = cất 10:25, đến MFM);
+            "K" liền (sân bay trước): <b>hạ cánh</b> lúc giờ đó, mã sân bay là <b>điểm cất cánh</b> (VD <code>DLIDLI1150</code> = từ DLI, hạ 11:50).
+            Sau số hiệu là khoảng ngày, ngày bay trong tuần (1=Thứ 2 … 7=CN, 0 = không bay), ngày phát hành, giờ UTC và loại hình bay.</div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>Năm của khoảng ngày <span class="required">*</span></label><input type="number" id="telexYear" style="width:110px;" /></div>
+          <div class="form-group"><label>So sánh từ ngày <span class="hint-text">(tuỳ chọn)</span></label><input type="date" id="telexFrom" /></div>
+          <div class="form-group"><label>Đến ngày <span class="hint-text">(tuỳ chọn)</span></label><input type="date" id="telexTo" /></div>
+          <div class="form-group"><label>Tên lô (khi lưu vào kho)</label><input type="text" id="telexName" placeholder="VD: Mã điện mùa đông" /></div>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <label class="checkbox-label"><input type="checkbox" id="telexSave" checked /> Lưu vào kho mã bay</label>
+          <button class="btn btn-primary btn-sm" id="btnTelexRun"><i class="fas fa-play"></i> Phân tích &amp; so sánh</button>
+        </div>
+        <div id="telexSummary" style="margin-top:10px;"></div>
+        <div id="telexActions" class="tx-actions hidden">
+          <button class="btn btn-success btn-sm" id="btnTelexExcelView" title="Tải Excel của bảng đang xem"><i class="fas fa-file-excel"></i> Excel bảng này</button>
+          <button class="btn btn-success btn-sm" id="btnTelexExcel" title="Tải Excel gồm cả 3 bảng"><i class="fas fa-file-excel"></i> Excel tất cả</button>
+          <button class="btn btn-secondary btn-sm" id="btnTelexCopy" title="Sao chép bảng đang xem (dán vào Excel/Word)"><i class="fas fa-copy"></i> Sao chép</button>
+          <button class="btn btn-primary btn-sm hidden" id="btnTelexSaveKho" title="Lưu lô mã điện và kết quả vào kho mã bay"><i class="fas fa-database"></i> Lưu vào kho</button>
+          <span id="telexSavedBadge" class="tx-saved hidden"><i class="fas fa-check-circle"></i> Đã lưu vào kho</span>
+        </div>
+        <div id="telexViews" class="hidden" style="margin-top:8px;">
+          <button class="help-tab active" data-tv="decode">1. Giải mã điện</button>
+          <button class="help-tab" data-tv="slot">2. Trạng thái slot</button>
+          <button class="help-tab" data-tv="compare">3. So sánh với web</button>
+        </div>
+        <div id="telexFilter" class="hidden" style="margin-top:6px;">
+          <button class="help-tab active" data-tf="all">Tất cả</button>
+          <button class="help-tab" data-tf="khop">Khớp</button>
+          <button class="help-tab" data-tf="lech">Lệch</button>
+          <button class="help-tab" data-tf="khong_co">Chưa có</button>
+        </div>
+        <div id="telexErrors" class="hint-text" style="color:#ef4444;margin-top:6px;"></div>
+        <div id="telexResult" class="tx-wrap"></div>
+      </div>
+
+    </div>
+    <div class="modal-footer"><button class="btn btn-secondary" data-close="telexModalOverlay">Đóng</button></div>
   </div>
 </div>
 
@@ -1919,10 +2036,10 @@
 </div>
 
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
-<script src="/static/js/api.js?v=97"></script>
-<script src="/static/js/history.js?v=97"></script>
-<script src="/static/js/gantt.js?v=97"></script>
-<script src="/static/js/app.js?v=97"></script>
+<script src="/static/js/api.js?v=103"></script>
+<script src="/static/js/history.js?v=103"></script>
+<script src="/static/js/gantt.js?v=103"></script>
+<script src="/static/js/app.js?v=103"></script>
 
 <!-- ── Format Picker Modal (Import / Export) ─────────────────────────── -->
 <div class="modal-overlay hidden" id="formatPickerOverlay">

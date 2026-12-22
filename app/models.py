@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, Boolean, UniqueConstraint, DateTime, Index
+from sqlalchemy import Column, Integer, String, Float, Boolean, UniqueConstraint, DateTime, Index, Text
 from datetime import datetime
 from .database import Base
 
@@ -209,3 +209,49 @@ class RosterRule(Base):
     sign_off_minutes = Column(Integer, default=30, nullable=False)   # e.g. 30 = 30 min after last arr
     # Number of crew sets
     no_crew_set      = Column(Integer, default=1, nullable=False)
+
+
+class TelexBatch(Base):
+    """A pasted batch of schedule telex / SSIM-style lines stored in the "kho mã bay"."""
+    __tablename__ = "telex_batches"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(200), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    username = Column(String(50), nullable=True)
+    year = Column(Integer, nullable=False)
+    raw_text = Column(Text, nullable=False)
+    range_start = Column(String(10), nullable=True)   # optional compare window
+    range_end = Column(String(10), nullable=True)
+    n_lines = Column(Integer, default=0)
+    n_match = Column(Integer, default=0)       # lines fully matching the schedule
+    n_mismatch = Column(Integer, default=0)    # lines with differences
+    n_missing = Column(Integer, default=0)     # lines not found in the schedule at all
+
+
+class TelexLine(Base):
+    __tablename__ = "telex_lines"
+    __table_args__ = (Index("ix_telex_lines_batch", "batch_id"),)
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    batch_id = Column(Integer, nullable=False)
+    line_no = Column(Integer, default=0)
+    raw = Column(String(200), nullable=True)
+    flight_number = Column(String(20), nullable=True)
+    kind = Column(String(1), nullable=True)          # D = departure (cất), A = arrival (hạ)
+    station = Column(String(10), nullable=True)
+    time_utc = Column(String(5), nullable=True)
+    start_date = Column(String(10), nullable=True)
+    end_date = Column(String(10), nullable=True)
+    dow = Column(String(7), nullable=True)
+    svc = Column(String(5), nullable=True)
+    result = Column(String(10), nullable=True)       # khop | lech | khong_co
+    n_match = Column(Integer, default=0)
+    n_mismatch = Column(Integer, default=0)
+    n_missing = Column(Integer, default=0)
+    # details kept in the kho so a stored line shows its classification without recomputing
+    notes = Column(Text, nullable=True)              # compact "what differs" text (lệch)
+    web_reg = Column(String(20), nullable=True)
+    web_sector = Column(String(20), nullable=True)
+    orig_code = Column(String(5), nullable=True)
+    dest_code = Column(String(5), nullable=True)
+    paired = Column(Boolean, default=False)
+    cells = Column(Text, nullable=True)              # JSON {date: {s, t, sid}} day-by-day result

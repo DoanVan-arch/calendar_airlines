@@ -13,6 +13,7 @@ from .routers import aircraft, sectors, rules, export, auth as auth_router
 from .routers import seasons as seasons_router, maintenance as maintenance_router, audit as audit_router
 from .routers import notes as notes_router
 from .routers import tools as tools_router
+from .routers import telex as telex_router
 from .routers.auth import is_authenticated, ensure_admin_user, ensure_default_database
 
 NUM_DEMO_DATABASES = 10
@@ -518,6 +519,7 @@ app.include_router(maintenance_router.router, prefix="/api/maintenance",  tags=[
 app.include_router(audit_router.router,       prefix="/api/audit",       tags=["audit"])
 app.include_router(notes_router.router,       prefix="/api/notes",       tags=["notes"])
 app.include_router(tools_router.router,       prefix="/api/tools",       tags=["tools"])
+app.include_router(telex_router.router,       prefix="/api/telex",       tags=["telex"])
 
 
 @app.get("/login")
