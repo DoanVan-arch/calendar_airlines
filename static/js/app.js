@@ -2740,6 +2740,7 @@ function editBT(id, orig, dest, min, ats, distKm) {
   doc("btATS").value = ats || "";
   doc("btDistKm").value = distKm != null ? distKm : "";
   doc("btFormTitle").textContent = "Chỉnh sửa Block Time Rule";
+  doc("btRoundWrap").classList.add("hidden");      // round trip is only offered when adding
   doc("btFormModal").classList.remove("hidden");
 }
 
@@ -2782,6 +2783,19 @@ async function saveTAT() {
   } catch (e) { alert("Lỗi: " + e.message); }
 }
 
+// ── Round trip (khứ hồi) helpers for the Block Time form ───────────────────
+let _btRetDirty = { time: false, ats: false, dist: false };   // true once the user typed in that return field
+
+function _btUpdateRound() {
+  const o = doc("btOrigin").value.toUpperCase().trim() || "—", d = doc("btDest").value.toUpperCase().trim() || "—";
+  doc("btRetLabel").textContent = `${d} → ${o}`;
+  doc("btRoundFields").classList.toggle("hidden", !doc("btRound").checked);
+  // keep the return fields in sync with the outward ones until the user edits them
+  if (!_btRetDirty.time) doc("btTimeR").value = doc("btTime").value;
+  if (!_btRetDirty.ats)  doc("btATSR").value = doc("btATS").value;
+  if (!_btRetDirty.dist) doc("btDistKmR").value = doc("btDistKm").value;
+}
+
 async function saveBT() {
   const id   = doc("btId").value;
   const orig = doc("btOrigin").value.toUpperCase().trim();
@@ -2793,13 +2807,34 @@ async function saveBT() {
   const min = timeToMin(timeStr);
   const distKm = distKmRaw ? parseInt(distKmRaw, 10) : null;
   const data = { origin: orig, destination: dest, block_time_minutes: min, ats: ats || null, distance_km: distKm };
+
+  // optional return leg (only when adding a new rule)
+  let ret = null;
+  if (!id && doc("btRound").checked) {
+    if (orig === dest) { alert("Điểm đi và điểm đến trùng nhau, không thể thêm chặng về"); return; }
+    const timeR = doc("btTimeR").value;
+    if (!timeR) { alert("Nhập block time chặng về"); return; }
+    const distR = doc("btDistKmR").value.trim();
+    ret = { origin: dest, destination: orig, block_time_minutes: timeToMin(timeR), ats: doc("btATSR").value.trim() || null,
+            distance_km: distR ? parseInt(distR, 10) : null };
+    const existing = state.blockTimeRules[`${ret.origin}-${ret.destination}`];
+    if (existing && !confirm(`Chặng về ${ret.origin}-${ret.destination} đã có quy tắc (${minToTime(existing.block_time_minutes)}). Ghi đè bằng giá trị mới?`)) return;
+    ret._existingId = existing ? existing.id : null;
+  }
   try {
     if (id) await API.updateBlockTimeRule(parseInt(id,10), data);
     else    await API.createBlockTimeRule(data);
+    if (ret) {
+      const eid = ret._existingId; delete ret._existingId;
+      if (eid) await API.updateBlockTimeRule(eid, ret);
+      else     await API.createBlockTimeRule(ret);
+    }
     doc("btFormModal").classList.add("hidden");
     await renderBTTable();
+    if (ret) showToast(`Đã thêm ${orig}-${dest} và chặng về ${ret.origin}-${ret.destination}`, "success");
   } catch (e) {
-    alert("Lỗi: " + e.message);
+    alert("Lỗi: " + e.message + (ret ? "\n(Chặng đi có thể đã được lưu — kiểm tra lại bảng Block Time.)" : ""));
+    await renderBTTable();
   }
 }
 
@@ -2895,13 +2930,31 @@ async function renderRegTable() {
   state.registrations = registrations;  // keep state in sync for aircraft modal dropdown
   const tbody = doc("regTableBody");
   tbody.innerHTML = "";
+
+  // Statistics: total + count per aircraft model (case-insensitive)
+  const groups = new Map();
+  for (const r of registrations) {
+    const key = (r.aircraft_model || "—").trim().toLowerCase();
+    if (!groups.has(key)) groups.set(key, { label: (r.aircraft_model || "—").trim(), n: 0 });
+    groups.get(key).n++;
+  }
+  const stats = doc("regStats");
+  if (stats) {
+    stats.innerHTML = `<div class="reg-stat reg-stat-total">Tổng: <b>${registrations.length}</b> tàu</div>` +
+      [...groups.values()].sort((a, b) => a.label.localeCompare(b.label, "vi", { numeric: true }))
+        .map(g => `<div class="reg-stat">${_escHtml(g.label)}: <b>${g.n}</b> tàu</div>`).join("");
+  }
+
+  let stt = 0;
   for (const reg of registrations) {
+    stt++;
     const dwLabel = reg.dw_type || "-";
     const mtowLabel = reg.mtow != null ? reg.mtow : "-";
     const svcCode = reg.default_svc || "J";
     const svcLabel = _svcCodeLabel(svcCode);
     const tr = document.createElement("tr");
     tr.innerHTML = `
+      <td class="reg-stt">${stt}</td>
       <td>${reg.registration}</td>
       <td>${reg.aircraft_model}</td>
       <td>${reg.seats}</td>
@@ -3200,15 +3253,16 @@ async function clearDatabasePassword(id) {
 // ─── Service Code management ──────────────────────────────────────────────────
 // ─── Telex / mã điện: parse, compare with schedule, kho mã bay ────────────────
 let _tx = null;          // last compare result
-let _txInput = null;     // {text, year, name} of the last analysis (used to save into the kho)
+let _txInput = null;     // {text, name, start_date, end_date} of the last analysis (used to save into the kho)
 let _txFilter = "all";
 const TX_LABEL = { khop: "Khớp", lech: "Lệch", khong_co: "Chưa có" };
 const TX_CELL  = { K: "khớp", L: "lệch", C: "chưa có" };
 
 function openTelexModal() {
-  doc("telexYear").value = (state.currentDate || todayStr()).slice(0, 4);
-  doc("telexFrom").value = "";
-  doc("telexTo").value = "";
+  // default window = the current calendar year (the years of the telex dates come from these two boxes)
+  const _y = (state.currentDate || todayStr()).slice(0, 4);
+  doc("telexFrom").value = `${_y}-01-01`;
+  doc("telexTo").value = `${_y}-12-31`;
   doc("telexSummary").textContent = "";
   doc("telexErrors").textContent = "";
   doc("telexResult").innerHTML = "";
@@ -3224,21 +3278,21 @@ function openTelexModal() {
 
 async function runTelexCompare() {
   const text = doc("telexText").value;
-  const year = parseInt(doc("telexYear").value, 10);
+  const sd = doc("telexFrom").value, ed = doc("telexTo").value;
   if (!text.trim()) { alert("Dán mã điện vào ô nhập trước"); return; }
-  if (!year || year < 2000 || year > 2100) { alert("Nhập năm hợp lệ"); return; }
+  if (!sd || !ed) { alert("Chọn Từ ngày và Đến ngày (năm của mã điện lấy theo hai ô này)"); return; }
+  if (ed < sd) { alert("Đến ngày phải sau Từ ngày"); return; }
   const btn = doc("btnTelexRun");
   btn.disabled = true;
   try {
     const res = await fetch("/api/telex/compare", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, year, save: doc("telexSave").checked, name: doc("telexName").value.trim(),
-                             start_date: doc("telexFrom").value || null, end_date: doc("telexTo").value || null }),
+      body: JSON.stringify({ text, save: doc("telexSave").checked, name: doc("telexName").value.trim(), start_date: sd, end_date: ed }),
     });
     const r = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(r.detail || `HTTP ${res.status}`);
     _tx = r;
-    _txInput = { text, year, name: doc("telexName").value.trim(), start_date: doc("telexFrom").value || null, end_date: doc("telexTo").value || null };
+    _txInput = { text, name: doc("telexName").value.trim(), start_date: sd, end_date: ed };
     if (r.batch_id) showToast("Đã lưu lô mã điện vào kho mã bay", "success");
     _renderTelex("all", "decode");
   } catch (e) {
@@ -3422,7 +3476,7 @@ async function saveTelexToKho() {
   try {
     const res = await fetch("/api/telex/compare", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: _txInput.text, year: _txInput.year, save: true, name: doc("telexName").value.trim() || _txInput.name,
+      body: JSON.stringify({ text: _txInput.text, save: true, name: doc("telexName").value.trim() || _txInput.name,
                              start_date: _txInput.start_date, end_date: _txInput.end_date }),
     });
     const r = await res.json().catch(() => ({}));
@@ -3454,7 +3508,7 @@ async function loadKhoList() {
     const canDel = isAdminLike() || state.userRole === "mod";
     tb.innerHTML = rows.map(b => `<tr data-bid="${b.id}" class="${_kho && _kho.batch.id === b.id ? "tx-sel" : ""}">
       <td><a href="#" onclick="openKhoBatch(${b.id});return false;">${_escHtml(b.name)}</a></td><td>${new Date(b.created_at).toLocaleString("vi-VN")}</td>
-      <td>${_escHtml(b.username || "")}</td><td>${b.year}</td><td>${(b.range_start || b.range_end) ? `${b.range_start || "…"} → ${b.range_end || "…"}` : "—"}</td>
+      <td>${_escHtml(b.username || "")}</td><td>${(b.range_start || b.range_end) ? `${b.range_start || "…"} → ${b.range_end || "…"}` : "—"}</td>
       <td>${b.n_lines}</td><td class="tx-res-khop">${b.n_match}</td><td class="tx-res-lech">${b.n_mismatch}</td><td class="tx-res-khong_co">${b.n_missing}</td>
       <td style="white-space:nowrap"><button class="btn btn-secondary btn-sm" onclick="openKhoBatch(${b.id})">Xem</button>
         ${canDel ? `<button class="btn btn-danger btn-sm" onclick="deleteTelexBatch(${b.id})">Xoá</button>` : ""}</td></tr>`).join("");
@@ -6761,9 +6815,20 @@ function bindUI() {
     doc("btATS").value = "";
     doc("btDistKm").value = "";
     doc("btFormTitle").textContent = "Thêm Block Time Rule";
+    doc("btRoundWrap").classList.remove("hidden");
+    doc("btRound").checked = true;
+    doc("btTimeR").value = "01:30"; doc("btATSR").value = ""; doc("btDistKmR").value = "";
+    _btRetDirty = { time: false, ats: false, dist: false };
+    _btUpdateRound();
+    doc("btFormModal").classList.add("hidden");
     doc("btFormModal").classList.remove("hidden");
   });
   doc("btnSaveBT").addEventListener("click", saveBT);
+  ["btOrigin", "btDest", "btTime", "btATS", "btDistKm"].forEach(id => doc(id).addEventListener("input", _btUpdateRound));
+  doc("btRound").addEventListener("change", _btUpdateRound);
+  doc("btTimeR").addEventListener("input", () => { _btRetDirty.time = true; });
+  doc("btATSR").addEventListener("input", () => { _btRetDirty.ats = true; });
+  doc("btDistKmR").addEventListener("input", () => { _btRetDirty.dist = true; });
   doc("btnExportBT").addEventListener("click", exportBTExcel);
   doc("btnImportBT").addEventListener("click", () => doc("btFileInput").click());
   doc("btFileInput").addEventListener("change", importBTExcel);

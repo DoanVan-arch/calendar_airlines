@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PikA - Pickleball Airways</title>
-  <link rel="stylesheet" href="/static/css/style.css?v=103" />
+  <link rel="stylesheet" href="/static/css/style.css?v=105" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" crossorigin="anonymous" />
 </head>
 <body>
@@ -499,9 +499,10 @@
           <button class="btn btn-secondary btn-sm" id="btnExportRegCsv"><i class="fas fa-file-csv"></i> Xuất CSV</button>
           <input type="text" class="table-search" id="searchReg" placeholder="Tìm kiếm..." />
         </div>
+        <div id="regStats" class="reg-stats"></div>
          <div class="table-wrapper">
         <table class="data-table" id="regTable">
-          <thead><tr><th>Số đăng bạ</th><th>Mẫu máy bay</th><th>Số ghế</th><th>D/W</th><th>MTOW (Tấn)</th><th>SVC</th><th class="admin-only"></th></tr></thead>
+          <thead><tr><th style="width:48px">STT</th><th>Số đăng bạ</th><th>Mẫu máy bay</th><th>Số ghế</th><th>D/W</th><th>MTOW (Tấn)</th><th>SVC</th><th class="admin-only"></th></tr></thead>
           <tbody id="regTableBody"></tbody>
         </table>
       </div>
@@ -942,7 +943,7 @@
         <h4>Quy tắc (nút Quy tắc)</h4>
         <ul>
           <li><b>TAT Rules:</b> TAT tối thiểu theo sân bay + TAT mặc định Nội địa / Quốc tế / chuyển đổi NĐ↔QT.</li>
-          <li><b>Block Time:</b> block time chuẩn theo chặng, ATS route, <b>khoảng cách (km)</b> — dùng cho cảnh báo, tự tính giờ đến và cột Distance khi xuất Timetable. Có Import/Export Excel.</li>
+          <li><b>Block Time:</b> block time chuẩn theo chặng, ATS route, <b>khoảng cách (km)</b>; khi thêm mới có ô <b>"Thêm luôn chặng về (khứ hồi)"</b> (mặc định bật): nhập SGN → HAN thì tự thêm HAN → SGN với block time, ATS và khoảng cách riêng cho chặng về (mặc định giống chặng đi, sửa được) — dùng cho cảnh báo, tự tính giờ đến và cột Distance khi xuất Timetable. Có Import/Export Excel.</li>
           <li><b>Sân bay:</b> múi giờ (UTC offset), Nội địa/Quốc tế, giờ mở/đóng cửa (curfew).</li>
           <li><b>Registration:</b> số đăng bạ, model, số ghế, Dry/Wet, MTOW, service mặc định.</li>
           <li><b>Service Code:</b> J = Regular, C = Charter, P = Ferry…</li>
@@ -961,7 +962,7 @@
         </ol>
         <h4>Mã điện (Telex) — đọc &amp; so sánh với lịch bay</h4>
         <ol>
-          <li>Bấm <b>Mã điện</b>, dán các dòng mã điện, nhập <b>năm</b> của khoảng ngày rồi bấm <b>Phân tích &amp; so sánh</b>.</li>
+          <li>Bấm <b>Mã điện</b>, dán các dòng mã điện, chọn <b>Từ ngày – Đến ngày</b> (hai ô này quyết định năm của mã điện: nếu khác năm thì tháng 7–12 thuộc năm Từ ngày, tháng 1–6 thuộc năm Đến ngày; VD <code>09DEC16JAN</code> với 2026 → 2027 là 09/12/2026 → 16/01/2027) rồi bấm <b>Phân tích &amp; so sánh</b>.</li>
           <li>Mỗi dòng là 1 lần <b>cất</b> ("K" + cách, VD <code>K VU8515 01JAN08JAN 0000500 230321 1025MFMMFM C</code>: cất 10:25, <b>MFM là điểm đến</b>) hoặc 1 lần <b>hạ</b> ("K" liền, VD <code>KVU1280 17FEB27MAR 0200000 230321 DLIDLI1150 J</code>: hạ 11:50, <b>DLI là điểm cất cánh</b>):
             số hiệu, khoảng ngày, ngày bay trong tuần (1=Thứ 2 … 7=CN; 0 = không bay), ngày phát hành, giờ UTC + sân bay, loại hình bay.</li>
           <li>Hệ thống so từng ngày với các chặng <b>đang bay</b> trên web theo <b>số hiệu, ngày, sân bay, giờ</b>: <b>khớp</b> (đúng hết), <b>lệch</b> (có chuyến nhưng khác giờ/sân bay, kèm số phút lệch) hoặc <b>chưa có</b>. Một dòng được xếp <b>Khớp</b> khi mọi ngày khớp, <b>Không có</b> khi không ngày nào có trên web, còn lại là <b>Lệch</b>.</li>
@@ -1220,11 +1221,13 @@
             Sau số hiệu là khoảng ngày, ngày bay trong tuần (1=Thứ 2 … 7=CN, 0 = không bay), ngày phát hành, giờ UTC và loại hình bay.</div>
         </div>
         <div class="form-row">
-          <div class="form-group"><label>Năm của khoảng ngày <span class="required">*</span></label><input type="number" id="telexYear" style="width:110px;" /></div>
-          <div class="form-group"><label>So sánh từ ngày <span class="hint-text">(tuỳ chọn)</span></label><input type="date" id="telexFrom" /></div>
-          <div class="form-group"><label>Đến ngày <span class="hint-text">(tuỳ chọn)</span></label><input type="date" id="telexTo" /></div>
+                    <div class="form-group"><label>Từ ngày <span class="required">*</span></label><input type="date" id="telexFrom" /></div>
+          <div class="form-group"><label>Đến ngày <span class="required">*</span></label><input type="date" id="telexTo" /></div>
           <div class="form-group"><label>Tên lô (khi lưu vào kho)</label><input type="text" id="telexName" placeholder="VD: Mã điện mùa đông" /></div>
         </div>
+        <div class="hint-text" style="margin-bottom:8px;">Khoảng <b>Từ ngày – Đến ngày</b> vừa là khoảng so sánh vừa quyết định <b>năm</b> của mã điện: cùng một năm thì lấy năm đó;
+          hai năm khác nhau (VD 2026 → 2027) thì tháng <b>7–12</b> thuộc năm <b>Từ ngày</b> (2026), tháng <b>1–6</b> thuộc năm <b>Đến ngày</b> (2027).
+          VD <code>09DEC16JAN</code> = 09/12/2026 → 16/01/2027.</div>
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
           <label class="checkbox-label"><input type="checkbox" id="telexSave" checked /> Lưu vào kho mã bay</label>
           <button class="btn btn-primary btn-sm" id="btnTelexRun"><i class="fas fa-play"></i> Phân tích &amp; so sánh</button>
@@ -1542,6 +1545,26 @@
       <div class="form-group">
         <label>Khoảng cách (km)</label>
         <input type="number" id="btDistKm" placeholder="0" min="0" max="99999" />
+      </div>
+
+      <!-- Round trip: also create the return leg (HAN → SGN for SGN → HAN) -->
+      <div id="btRoundWrap" class="bt-round">
+        <label class="checkbox-label"><input type="checkbox" id="btRound" checked /> Thêm luôn chặng về (khứ hồi): <b id="btRetLabel">— → —</b></label>
+        <div id="btRoundFields">
+          <div class="form-group">
+            <label>Block time chặng về <span class="required">*</span></label>
+            <input type="text" id="btTimeR" placeholder="01:30" maxlength="5" class="time-input-24h" />
+          </div>
+          <div class="form-group">
+            <label>ATS chặng về</label>
+            <input type="text" id="btATSR" placeholder="W1, A1..." maxlength="100" />
+          </div>
+          <div class="form-group">
+            <label>Khoảng cách chặng về (km)</label>
+            <input type="number" id="btDistKmR" placeholder="0" min="0" max="99999" />
+          </div>
+          <div class="hint-text">Mặc định lấy giống chặng đi, sửa lại nếu chặng về khác (giờ, đường bay ATS, khoảng cách). Nếu chặng về đã có quy tắc, sẽ hỏi trước khi ghi đè.</div>
+        </div>
       </div>
     </div>
     <div class="modal-footer">
@@ -2036,10 +2059,10 @@
 </div>
 
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
-<script src="/static/js/api.js?v=103"></script>
-<script src="/static/js/history.js?v=103"></script>
-<script src="/static/js/gantt.js?v=103"></script>
-<script src="/static/js/app.js?v=103"></script>
+<script src="/static/js/api.js?v=105"></script>
+<script src="/static/js/history.js?v=105"></script>
+<script src="/static/js/gantt.js?v=105"></script>
+<script src="/static/js/app.js?v=105"></script>
 
 <!-- ── Format Picker Modal (Import / Export) ─────────────────────────── -->
 <div class="modal-overlay hidden" id="formatPickerOverlay">

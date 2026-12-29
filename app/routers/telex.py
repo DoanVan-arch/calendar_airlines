@@ -4,7 +4,8 @@ Line format (one movement per line):
     K VU9281 22JAN20FEB 0204560 230321 0030DLIDLI J      ← departure ("K" + space)
     KVU202   19DEC27MAR 1030560 230321 DADDAD0250 J      ← arrival   ("K" attached)
       VU9281        flight number
-      22JAN20FEB    period (start 22JAN, end 20FEB — year comes from the "year" input)
+      22JAN20FEB    period (start 22JAN, end 20FEB). Years come from the compare range (Từ ngày / Đến ngày):
+                    same year → that year; two different years → month > 6 belongs to the FIRST year, month <= 6 to the SECOND.
       0204560       days of operation, position = weekday (1=Mon … 7=Sun), "0" = no flight
       230321        issue date (ignored)
       1025MFMMFM    "K " + time first  = departure (cất) at 10:25; the station code (MFM) is the DESTINATION (điểm đến, hạ cánh)
@@ -52,8 +53,32 @@ def _mk_date(day: int, mon: str, year: int) -> _date:
     return _date(year, MONTHS[mon], day)
 
 
-def parse_lines(text: str, year: int):
+def _line_year(month_abbr: str, y1: int, y2: int) -> int:
+    """Season rule: with two different years, months 7-12 are in the first year and months 1-6 in the second."""
+    if y1 == y2:
+        return y1
+    return y1 if MONTHS[month_abbr] > 6 else y2
+
+
+def years_of(start: Optional[str], end: Optional[str], fallback: int):
+    """(first_year, second_year) from the compare range; falls back to one year."""
+    try:
+        y1 = int(start[:4]) if start else None
+        y2 = int(end[:4]) if end else None
+    except Exception:
+        y1 = y2 = None
+    if y1 and not y2: y2 = y1
+    if y2 and not y1: y1 = y2
+    if not y1:
+        y1 = y2 = fallback
+    if y2 < y1:
+        y1, y2 = y2, y1
+    return y1, y2
+
+
+def parse_lines(text: str, y1: int, y2: Optional[int] = None):
     """Returns (lines, errors). Each line: dict(parsed fields)."""
+    y2 = y1 if y2 is None else y2
     lines, errors = [], []
     for n, raw in enumerate((text or "").replace("\r", "").split("\n"), start=1):
         if not raw.strip():
@@ -65,10 +90,13 @@ def parse_lines(text: str, year: int):
             continue
         try:
             d1, d2 = m.group("d1"), m.group("d2")
-            start = _mk_date(int(d1[:2]), d1[2:], year)
-            end = _mk_date(int(d2[:2]), d2[2:], year)
+            start = _mk_date(int(d1[:2]), d1[2:], _line_year(d1[2:], y1, y2))
+            end = _mk_date(int(d2[:2]), d2[2:], _line_year(d2[2:], y1, y2))
             if end < start:
-                end = _mk_date(int(d2[:2]), d2[2:], year + 1)      # period crosses the new year
+                if y1 == y2:
+                    end = _mk_date(int(d2[:2]), d2[2:], y2 + 1)       # single year given: period crosses the new year
+                else:
+                    raise ValueError(f"Khoảng ngày {d1}-{d2} không hợp lệ với năm {y1}/{y2}")
             mid = m.group("mid")
             if mid[0].isdigit():
                 kind, time, stations = "D", mid[:4], mid[4:]
@@ -223,16 +251,17 @@ def _payload(lines, errors, skipped=0, rs=None, re_=None):
 
 @router.post("/compare")
 def telex_compare(request: Request, payload: dict, db: Session = Depends(get_db)):
-    """Body: {text, year, save?: bool, name?: str}. Parses + compares; optionally stores the batch in the kho."""
+    """Body: {text, start_date, end_date, save?: bool, name?: str}. The years of the telex dates come from
+    start_date / end_date. Parses + compares; optionally stores the batch in the kho."""
     text = payload.get("text") or ""
-    try:
-        year = int(payload.get("year"))
-    except Exception:
-        raise HTTPException(400, "Năm không hợp lệ")
     rs = (payload.get("start_date") or None); re_ = (payload.get("end_date") or None)
-    if rs and re_ and re_ < rs:
+    if not rs or not re_:
+        raise HTTPException(400, "Chọn khoảng ngày (Từ ngày / Đến ngày): năm của mã điện lấy theo hai ô này")
+    if re_ < rs:
         raise HTTPException(400, "Khoảng ngày so sánh không hợp lệ")
-    lines, errors = parse_lines(text, year)
+    y1, y2 = years_of(rs, re_, datetime.utcnow().year)
+    year = y1
+    lines, errors = parse_lines(text, y1, y2)
     if not lines:
         raise HTTPException(400, "Không đọc được dòng mã điện nào" + (f" (dòng {errors[0]['line']}: {errors[0]['error']})" if errors else ""))
     lines, skipped = clip_lines(lines, rs, re_)
@@ -283,7 +312,7 @@ def get_batch(batch_id: int, db: Session = Depends(get_db)):
     if not b:
         raise HTTPException(404, "Không tìm thấy lô mã điện")
     lines = db.query(TelexLine).filter(TelexLine.batch_id == batch_id).order_by(TelexLine.line_no).all()
-    parsed = {p["line_no"]: p for p in parse_lines(b.raw_text, b.year)[0]}     # decode fields (hour, issued, mid, normalized)
+    parsed = {p["line_no"]: p for p in parse_lines(b.raw_text, *years_of(b.range_start, b.range_end, b.year))[0]}     # decode fields (hour, issued, mid, normalized)
     return {
         "batch": {"id": b.id, "name": b.name, "created_at": b.created_at.isoformat() + "Z" if b.created_at else None,
                   "username": b.username, "year": b.year, "range_start": b.range_start, "range_end": b.range_end,
@@ -304,7 +333,7 @@ def get_batch(batch_id: int, db: Session = Depends(get_db)):
 
 def _recompute(db: Session, b: TelexBatch):
     """Re-run the comparison of a stored batch against the CURRENT schedule, refresh stored lines/counts."""
-    lines, errors = parse_lines(b.raw_text, b.year)
+    lines, errors = parse_lines(b.raw_text, *years_of(b.range_start, b.range_end, b.year))
     lines, skipped = clip_lines(lines, b.range_start, b.range_end)
     compare_lines(db, lines, b.range_start, b.range_end)
     res = _payload(lines, errors, skipped, b.range_start, b.range_end)
@@ -348,7 +377,7 @@ def apply_batch(request: Request, batch_id: int, payload: dict, db: Session = De
     stored = {r.line_no: r.id for r in db.query(TelexLine).filter(TelexLine.batch_id == batch_id).all()}
 
     # fresh comparison, so we always apply against the current schedule
-    lines, _ = parse_lines(b.raw_text, b.year)
+    lines, _ = parse_lines(b.raw_text, *years_of(b.range_start, b.range_end, b.year))
     lines, _ = clip_lines(lines, b.range_start, b.range_end)
     compare_lines(db, lines, b.range_start, b.range_end)
 

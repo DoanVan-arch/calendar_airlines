@@ -200,7 +200,7 @@ body {
   border: 1px solid var(--border);
   border-radius: 6px;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 15px;
   font-family: var(--font);
   transition: background 0.15s, border-color 0.15s;
   white-space: nowrap;
@@ -2566,3 +2566,14 @@ body {
 .tx-apply { margin-left:6px; padding:1px 8px !important; font-size:11px !important; }
 .tx-matrix td.tx-note { max-width:520px; overflow:hidden; text-overflow:ellipsis; cursor:help; }
 .tx-kho-compact td.tx-raw { white-space:nowrap; }
+
+/* Registration statistics */
+.reg-stats { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }
+.reg-stat { padding:4px 12px; border-radius:14px; background:var(--bg-surface2); border:1px solid var(--border); font-size:12px; }
+.reg-stat b { color:var(--accent); }
+.reg-stat-total { background:rgba(59,130,246,.15); border-color:rgba(59,130,246,.5); font-weight:600; }
+.reg-stt { color:var(--text-muted); text-align:center; }
+
+/* Block time: round-trip section */
+.bt-round { margin-top:10px; padding:10px; border:1px dashed var(--border); border-radius:8px; background:rgba(59,130,246,.05); }
+.bt-round .checkbox-label b { color:var(--accent); }
